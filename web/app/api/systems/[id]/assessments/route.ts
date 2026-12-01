@@ -2,13 +2,14 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { dbStore } from '@/lib/store';
 import { Assessment } from '@/lib/types/system';
+import { assessmentStatusEnum } from '@/lib/m1-validation';
 import { z } from 'zod';
 
 const createAssessmentSchema = z.object({
   runDataRisk: z.boolean().default(true),
   runSecurity: z.boolean().default(true),
   runGovernance: z.boolean().default(true),
-  status: z.string().optional(),
+  status: assessmentStatusEnum.optional(),
 });
 
 export async function GET(
@@ -41,7 +42,7 @@ export async function GET(
     );
 
     return NextResponse.json({ data: assessments });
-  } catch (error) {
+  } catch {
     return NextResponse.json(
       { error: 'Failed to retrieve assessments' },
       { status: 500 }
@@ -73,7 +74,7 @@ export async function POST(
         const created = await prisma.assessment.create({
           data: {
             aiSystemId: id,
-            status: (parsed.data.status || 'draft') as any,
+            status: parsed.data.status ?? 'draft',
             runDataRisk: parsed.data.runDataRisk,
             runSecurity: parsed.data.runSecurity,
             runGovernance: parsed.data.runGovernance,
@@ -94,7 +95,7 @@ export async function POST(
     const newAssessment: Assessment = {
       id: assessmentId,
       systemId: id,
-      status: (parsed.data.status || 'draft') as any,
+      status: parsed.data.status ?? 'draft',
       runDataRisk: parsed.data.runDataRisk,
       runSecurity: parsed.data.runSecurity,
       runGovernance: parsed.data.runGovernance,
@@ -109,7 +110,7 @@ export async function POST(
     dbStore.systems.set(id, system);
 
     return NextResponse.json({ data: newAssessment }, { status: 201 });
-  } catch (error) {
+  } catch {
     return NextResponse.json(
       { error: 'Failed to create assessment' },
       { status: 500 }

@@ -250,6 +250,79 @@ describe('POST /api/assessments/[id]/run/data-risk', () => {
       }),
     );
   });
+
+  it('stores an actionable failure when the dataset cannot be read', async () => {
+    vi.spyOn(LocalStorageProvider.prototype, 'getFile').mockRejectedValue(
+      new Error('Artifact file is unavailable'),
+    );
+
+    const request = new NextRequest(`http://localhost/api/assessments/${assessmentId}/run/data-risk`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    const response = await POST(request, { params: Promise.resolve({ id: assessmentId }) });
+
+    expect(response.status).toBe(202);
+    await mocks.scheduled[0]();
+
+    expect(mocks.fetchMlService).not.toHaveBeenCalled();
+    expect(mocks.analysisJobUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: 'failed',
+          error: expect.stringContaining('Could not read "hr.csv"'),
+        }),
+      }),
+    );
+  });
+
+  it('stores an actionable failure when the requested target column is missing', async () => {
+    const request = new NextRequest(`http://localhost/api/assessments/${assessmentId}/run/data-risk`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetColumn: 'missing_outcome' }),
+    });
+    const response = await POST(request, { params: Promise.resolve({ id: assessmentId }) });
+
+    expect(response.status).toBe(202);
+    await mocks.scheduled[0]();
+
+    expect(mocks.fetchMlService).not.toHaveBeenCalled();
+    expect(mocks.analysisJobUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: 'failed',
+          error: expect.stringContaining('Target column "missing_outcome" was not found'),
+        }),
+      }),
+    );
+  });
+
+  it('stores an actionable timeout error on the failed job', async () => {
+    mocks.fetchMlService.mockRejectedValue(
+      Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }),
+    );
+
+    const request = new NextRequest(`http://localhost/api/assessments/${assessmentId}/run/data-risk`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    const response = await POST(request, { params: Promise.resolve({ id: assessmentId }) });
+
+    expect(response.status).toBe(202);
+    await mocks.scheduled[0]();
+
+    expect(mocks.analysisJobUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: 'failed',
+          error: expect.stringContaining('M2 analysis timed out'),
+        }),
+      }),
+    );
+  });
 });
 
 describe('GET /api/assessments/[id]/run/data-risk', () => {

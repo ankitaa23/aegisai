@@ -54,7 +54,12 @@ export const createAssessmentInputSchema = z.object({
   runGovernance: z.boolean().default(false),
 });
 
-export const updateAssessmentInputSchema = createAssessmentInputSchema.partial().extend({
+export const updateAssessmentInputSchema = z.object({
+  aiSystemId: z.string().trim().min(1).optional(),
+  status: assessmentStatusEnum.optional(),
+  runDataRisk: z.boolean().optional(),
+  runSecurity: z.boolean().optional(),
+  runGovernance: z.boolean().optional(),
   id: z.string().optional(),
 });
 

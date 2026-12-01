@@ -4,7 +4,7 @@ import { dbStore } from '@/lib/store';
 import { maskLlmConfig } from '@/lib/m1-validation';
 import { getSuggestedRiskTier } from '@/lib/risk-tier';
 
-function serializeSystem(system: any) {
+function serializeSystem<T extends { llmConfig?: unknown }>(system: T) {
   return {
     ...system,
     llmConfig: system.llmConfig ? maskLlmConfig(system.llmConfig) : undefined,

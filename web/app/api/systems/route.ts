@@ -3,7 +3,13 @@ import { prisma } from '@/lib/prisma';
 import { dbStore } from '@/lib/store';
 import { AiSystem, Assessment, Artifact } from '@/lib/types/system';
 import { suggestRiskTier } from '@/lib/riskHelper';
-import { maskLlmConfig } from '@/lib/m1-validation';
+import {
+  artifactKindEnum,
+  maskLlmConfig,
+  modelTypeEnum,
+  riskTierEnum,
+} from '@/lib/m1-validation';
+import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 
 const createSystemApiSchema = z.object({
@@ -11,10 +17,10 @@ const createSystemApiSchema = z.object({
   description: z.string().optional(),
   purpose: z.string().min(10),
   intendedUse: z.string().min(10),
-  modelType: z.string(),
+  modelType: modelTypeEnum,
   domainContext: z.string().min(2),
   sensitiveAttributes: z.array(z.string()).default([]),
-  riskTier: z.string().optional(),
+  riskTier: riskTierEnum.optional(),
   owner: z.string().min(2),
   llmConfig: z
     .object({
@@ -35,7 +41,7 @@ const createSystemApiSchema = z.object({
   artifacts: z
     .array(
       z.object({
-        kind: z.string(),
+        kind: artifactKindEnum,
         filename: z.string(),
         mime: z.string(),
         size: z.number(),
@@ -45,7 +51,7 @@ const createSystemApiSchema = z.object({
     .optional(),
 });
 
-function sanitizeSystem(system: any) {
+function sanitizeSystem<T extends { llmConfig?: unknown }>(system: T) {
   return {
     ...system,
     llmConfig: system.llmConfig ? maskLlmConfig(system.llmConfig) : undefined,
@@ -65,7 +71,7 @@ export async function GET(request: NextRequest) {
         orderBy: { createdAt: 'desc' },
       });
       if (dbSystems && dbSystems.length > 0) {
-        let list = dbSystems as any[];
+        let list = dbSystems;
         if (search) {
           list = list.filter(
             (s) =>
@@ -136,8 +142,23 @@ export async function POST(request: NextRequest) {
     const systemId = `sys-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
     const now = new Date().toISOString();
 
-    const suggestion = suggestRiskTier(data.domainContext, data.modelType as any);
+    const suggestion = suggestRiskTier(data.domainContext, data.modelType);
     const riskTier = data.riskTier || suggestion.suggestedTier;
+    const llmConfig: Prisma.InputJsonObject | undefined = data.llmConfig
+      ? {
+          endpointUrl: data.llmConfig.endpointUrl,
+          systemPrompt: data.llmConfig.systemPrompt,
+          ...(data.llmConfig.authHeaderName !== undefined && {
+            authHeaderName: data.llmConfig.authHeaderName,
+          }),
+          ...(data.llmConfig.authHeaderValue !== undefined && {
+            authHeaderValue: data.llmConfig.authHeaderValue,
+          }),
+          ...(data.llmConfig.description !== undefined && {
+            description: data.llmConfig.description,
+          }),
+        }
+      : undefined;
 
     // Attempt Prisma persistence
     try {
@@ -147,12 +168,12 @@ export async function POST(request: NextRequest) {
           description: data.description || '',
           purpose: data.purpose,
           intendedUse: data.intendedUse,
-          modelType: data.modelType as any,
+          modelType: data.modelType,
           domainContext: data.domainContext,
           sensitiveAttributes: data.sensitiveAttributes,
-          riskTier: riskTier as any,
+          riskTier,
           owner: data.owner,
-          llmConfig: data.llmConfig ? (data.llmConfig as any) : undefined,
+          llmConfig,
         },
       });
       return NextResponse.json(
@@ -169,10 +190,10 @@ export async function POST(request: NextRequest) {
       description: data.description,
       purpose: data.purpose,
       intendedUse: data.intendedUse,
-      modelType: data.modelType as any,
+      modelType: data.modelType,
       domainContext: data.domainContext,
       sensitiveAttributes: data.sensitiveAttributes,
-      riskTier: riskTier as any,
+      riskTier,
       suggestedRiskTier: suggestion.suggestedTier,
       riskRationale: suggestion.rationale,
       owner: data.owner,
@@ -192,7 +213,7 @@ export async function POST(request: NextRequest) {
           const artifactRecord: Artifact = {
             id: `art-${Date.now()}-${index}`,
             assessmentId,
-            kind: art.kind as any,
+            kind: art.kind,
             filename: art.filename,
             mime: art.mime,
             size: art.size,
