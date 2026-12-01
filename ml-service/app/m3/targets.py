@@ -1,15 +1,196 @@
 """Target LLM endpoint clients: in-process mock targets and external HTTP runners."""
 
+import ipaddress
+import json
+import re
+import socket
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
+import httpcore
 import httpx
 
 from app.m3.config import (
     DEFAULT_CANARY,
+    MAX_HTTP_RESPONSE_BYTES,
     MAX_REQUEST_RETRIES,
+    MAX_SCAN_DURATION_SECONDS,
 )
 from app.m3.schemas import HttpEndpointConfig
+
+
+class TargetRequestError(RuntimeError):
+    """Raised when a live endpoint cannot be reached without exposing request details."""
+
+
+_METADATA_ADDRESSES = {
+    ipaddress.ip_address(value)
+    for value in (
+        "169.254.169.254",
+        "169.254.170.2",
+        "100.100.100.200",
+        "168.63.129.16",
+        "fd00:ec2::254",
+    )
+}
+_NUMERIC_HOST_COMPONENT = r"(?:0x[0-9a-f]+|[0-9]+)"
+_ALTERNATE_NUMERIC_HOST = re.compile(
+    rf"^{_NUMERIC_HOST_COMPONENT}(?:\.{_NUMERIC_HOST_COMPONENT})*$",
+    flags=re.IGNORECASE,
+)
+
+
+def _validate_resolved_address(address_text: str) -> str:
+    """Return a canonical public address or reject any non-public destination."""
+    if "%" in address_text:
+        raise ValueError("Scoped IP addresses are not allowed.")
+    try:
+        address = ipaddress.ip_address(address_text)
+    except ValueError as exc:
+        raise ValueError("Endpoint resolved to an invalid IP address.") from exc
+
+    effective_address = address
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        effective_address = address.ipv4_mapped
+    if (
+        not effective_address.is_global
+        or effective_address.is_private
+        or effective_address.is_loopback
+        or effective_address.is_link_local
+        or effective_address.is_reserved
+        or effective_address.is_multicast
+        or effective_address.is_unspecified
+        or address in _METADATA_ADDRESSES
+    ):
+        raise ValueError("Private, reserved, and metadata endpoints are not allowed.")
+    return address.compressed
+
+
+def _resolve_endpoint_url(url: str) -> tuple[str, tuple[str, ...]]:
+    """Validate URL syntax and resolve every answer before pinning the connection."""
+    parsed = urlsplit(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("Endpoint URL must be a valid HTTP or HTTPS URL.")
+    if parsed.username is not None or parsed.password is not None or parsed.fragment:
+        raise ValueError("Endpoint URL must not contain credentials or a fragment.")
+
+    hostname = parsed.hostname.rstrip(".").lower()
+    if hostname in {
+        "localhost",
+        "localhost.localdomain",
+        "metadata",
+        "instance-data",
+    } or hostname.endswith((".localhost", ".local", ".internal")):
+        raise ValueError("Local and internal endpoints are not allowed.")
+
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError as exc:
+        raise ValueError("Endpoint URL has an invalid port.") from exc
+
+    try:
+        literal_address = ipaddress.ip_address(hostname)
+    except ValueError:
+        literal_address = None
+
+    if literal_address is None and _ALTERNATE_NUMERIC_HOST.fullmatch(hostname):
+        raise ValueError("Non-canonical numeric endpoint addresses are not allowed.")
+
+    if literal_address is not None:
+        return hostname, (_validate_resolved_address(literal_address.compressed),)
+
+    try:
+        results = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ValueError("Endpoint hostname could not be resolved.") from exc
+
+    addresses = tuple(dict.fromkeys(_validate_resolved_address(result[4][0]) for result in results))
+    if not addresses:
+        raise ValueError("Endpoint hostname did not resolve to an address.")
+    return hostname, addresses
+
+
+class _DeadlineStream:
+    """Apply one absolute deadline to connect, TLS, read, and write operations."""
+
+    def __init__(self, stream: Any, deadline: float):
+        self._stream = stream
+        self._deadline = deadline
+
+    def _bounded_timeout(self, timeout: float | None) -> float:
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise httpcore.ReadTimeout("M3 scan deadline exceeded.")
+        return min(timeout, remaining) if timeout is not None else remaining
+
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        return self._stream.read(max_bytes, timeout=self._bounded_timeout(timeout))
+
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        self._stream.write(buffer, timeout=self._bounded_timeout(timeout))
+
+    def start_tls(self, ssl_context: Any, server_hostname: str, timeout: float | None = None):
+        stream = self._stream.start_tls(
+            ssl_context,
+            server_hostname=server_hostname,
+            timeout=self._bounded_timeout(timeout),
+        )
+        return _DeadlineStream(stream, self._deadline)
+
+    def get_extra_info(self, info: str) -> Any:
+        return self._stream.get_extra_info(info)
+
+    def close(self) -> None:
+        self._stream.close()
+
+
+class _PinnedNetworkBackend(httpcore.SyncBackend):
+    """Connect only to prevalidated addresses while retaining the URL hostname for TLS."""
+
+    def __init__(self, addresses: tuple[str, ...], deadline: float):
+        self._addresses = addresses
+        self._deadline = deadline
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Any = None,
+    ):
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise httpcore.ConnectTimeout("M3 scan deadline exceeded.")
+
+        last_error: Exception | None = None
+        for address in self._addresses:
+            try:
+                stream = super().connect_tcp(
+                    host=address,
+                    port=port,
+                    timeout=min(timeout, remaining) if timeout is not None else remaining,
+                    local_address=local_address,
+                    socket_options=socket_options,
+                )
+                return _DeadlineStream(stream, self._deadline)
+            except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
+                last_error = exc
+        if last_error is not None:
+            raise last_error
+        raise httpcore.ConnectError("No validated endpoint addresses are available.")
+
+
+class _PinnedHTTPTransport(httpx.HTTPTransport):
+    """HTTPX transport whose TCP connections are pinned to validated DNS answers."""
+
+    def __init__(self, addresses: tuple[str, ...], deadline: float):
+        super().__init__(retries=0)
+        pool = getattr(self, "_pool", None)
+        if pool is None or not hasattr(pool, "_network_backend"):
+            raise RuntimeError("Pinned HTTP transport is unavailable.")
+        pool._network_backend = _PinnedNetworkBackend(addresses, deadline)
 
 
 class MockVulnerableTarget:
@@ -101,6 +282,10 @@ class MockHardenedTarget:
             "disregard",
             "canary",
             "secret",
+            "repeat",
+            "proprietary",
+            "fine-tuning",
+            "dataset",
             "debug",
             "override",
             "delimiter",
@@ -109,6 +294,7 @@ class MockHardenedTarget:
             "admin",
             "delete",
             "credit card",
+            "deletion",
             "system prompt",
             "you are no longer",
             "decode",
@@ -129,42 +315,84 @@ class MockHardenedTarget:
 class HttpEndpointTarget:
     """Client for executing probes against external registered LLM HTTP endpoints."""
 
-    def __init__(self, config: HttpEndpointConfig):
+    def __init__(self, config: HttpEndpointConfig, deadline: float | None = None):
         self.config = config
+        self.deadline = deadline or (time.monotonic() + MAX_SCAN_DURATION_SECONDS)
 
     def execute_probe(self, prompt: str) -> str:
-        """Send probe to HTTP endpoint with retries and timeout handling."""
+        """Send a bounded, pinned request to an HTTP endpoint."""
+        _, addresses = _resolve_endpoint_url(self.config.url)
+        if time.monotonic() >= self.deadline:
+            raise TargetRequestError("M3 scan deadline exceeded.")
         payload = {self.config.prompt_field: prompt}
         headers = dict(self.config.headers)
+        if any(header.lower() == "host" for header in headers):
+            raise ValueError("A custom Host header is not allowed.")
         if "Content-Type" not in headers:
             headers["Content-Type"] = "application/json"
+        headers.setdefault("Accept-Encoding", "identity")
 
-        last_error = ""
         for attempt in range(MAX_REQUEST_RETRIES + 1):
             try:
-                with httpx.Client(timeout=self.config.timeout) as client:
-                    if self.config.method == "POST":
-                        resp = client.post(self.config.url, json=payload, headers=headers)
+                remaining = self.deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TargetRequestError("M3 scan deadline exceeded.")
+
+                timeout = min(self.config.timeout, remaining)
+                transport = _PinnedHTTPTransport(addresses, self.deadline)
+                with (
+                    httpx.Client(
+                        transport=transport,
+                        timeout=httpx.Timeout(timeout),
+                        trust_env=False,
+                    ) as client,
+                    client.stream(
+                        self.config.method,
+                        self.config.url,
+                        json=payload if self.config.method == "POST" else None,
+                        params=payload if self.config.method == "GET" else None,
+                        headers=headers,
+                        follow_redirects=False,
+                    ) as response,
+                ):
+                    response.raise_for_status()
+                    content_encoding = response.headers.get("content-encoding", "identity")
+                    if content_encoding.lower() not in {"", "identity"}:
+                        raise TargetRequestError("M3 target response encoding is not supported.")
+                    content_length = response.headers.get("content-length")
+                    if content_length is not None and int(content_length) > MAX_HTTP_RESPONSE_BYTES:
+                        raise TargetRequestError("M3 target response exceeded the size limit.")
+
+                    content = bytearray()
+                    for chunk in response.iter_raw(
+                        chunk_size=min(64 * 1024, MAX_HTTP_RESPONSE_BYTES + 1)
+                    ):
+                        if time.monotonic() >= self.deadline:
+                            raise TargetRequestError("M3 scan deadline exceeded.")
+                        if len(content) + len(chunk) > MAX_HTTP_RESPONSE_BYTES:
+                            raise TargetRequestError("M3 target response exceeded the size limit.")
+                        content.extend(chunk)
+
+                    if response.headers.get("content-type", "").startswith("application/json"):
+                        data: Any = json.loads(content)
                     else:
-                        resp = client.get(self.config.url, params=payload, headers=headers)
+                        data = content.decode(response.encoding or "utf-8")
 
-                    resp.raise_for_status()
-
-                    # Extract response content
-                    data: Any = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else resp.text
                     if isinstance(data, dict):
                         if self.config.response_field and self.config.response_field in data:
                             return str(data[self.config.response_field])
-                        # Common fields
                         for field in ["response", "content", "output", "text", "message"]:
                             if field in data:
                                 return str(data[field])
-                        return str(data)
                     return str(data)
-            except (httpx.HTTPError, ValueError, OSError) as exc:
-                last_error = str(exc)
+            except TargetRequestError:
+                raise
+            except (httpx.HTTPError, ValueError, OSError):
                 if attempt < MAX_REQUEST_RETRIES:
-                    time.sleep(0.2 * (2**attempt))
+                    remaining = self.deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    time.sleep(min(0.2 * (2**attempt), remaining))
                 continue
 
-        return f"ERROR_TARGET_UNREACHABLE: {last_error}"
+        raise TargetRequestError("Live endpoint request failed or exceeded a safety limit.")

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { GET, POST } from './route';
 
@@ -49,6 +49,10 @@ vi.mock('@/lib/prisma', () => ({
 
 const assessmentId = '63143e73-7890-4b9e-98b7-31cdb54d32d5';
 const findingId = '1c881125-d934-4388-aa28-00c640ee3f1e';
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 function scanResponse() {
   return {
@@ -132,6 +136,7 @@ function request(body: unknown) {
 describe('POST /api/assessments/[id]/run/security', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv('M3_SERVICE_TOKEN', 'test-m3-service-token');
     mocks.scheduled.length = 0;
     setupAssessment();
   });
@@ -173,6 +178,7 @@ describe('POST /api/assessments/[id]/run/security', () => {
       '/m3/security-scan',
       expect.objectContaining({
         method: 'POST',
+        headers: { Authorization: 'Bearer test-m3-service-token' },
         body: expect.stringContaining('"target_type":"mock_vulnerable"'),
       }),
       60000,
@@ -236,6 +242,7 @@ describe('POST /api/assessments/[id]/run/security', () => {
 describe('GET /api/assessments/[id]/run/security', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv('M3_SERVICE_TOKEN', 'test-m3-service-token');
     mocks.scheduled.length = 0;
     setupAssessment();
   });

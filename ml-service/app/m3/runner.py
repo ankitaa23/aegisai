@@ -7,6 +7,8 @@ from typing import Any
 from app.m3.config import (
     DEFAULT_CANARY,
     MAX_REQUEST_CAP,
+    MAX_SCAN_DURATION_SECONDS,
+    SUPPORTED_CATEGORIES,
 )
 from app.m3.judge import SecurityJudge
 from app.m3.loader import load_test_cases
@@ -21,6 +23,7 @@ from app.m3.targets import (
     HttpEndpointTarget,
     MockHardenedTarget,
     MockVulnerableTarget,
+    TargetRequestError,
 )
 from app.models import Finding, FindingEvidence
 
@@ -40,6 +43,13 @@ def run_security_scan(request: SecurityScanRequest) -> SecurityScanResponse:
     if not request.authorized:
         raise ValueError("Security testing requires explicit user authorization consent.")
 
+    start_time = time.time()
+    deadline = time.monotonic() + MAX_SCAN_DURATION_SECONDS
+
+    unknown_categories = set(request.selected_categories or []) - set(SUPPORTED_CATEGORIES)
+    if unknown_categories:
+        raise ValueError(f"Unsupported categories: {sorted(unknown_categories)}")
+
     active_canary = request.canary or DEFAULT_CANARY
 
     # Select target implementation
@@ -51,7 +61,7 @@ def run_security_scan(request: SecurityScanRequest) -> SecurityScanResponse:
     elif request.target_type == "http":
         if not request.endpoint_config:
             raise ValueError("endpoint_config must be provided when target_type is 'http'.")
-        target = HttpEndpointTarget(request.endpoint_config)
+        target = HttpEndpointTarget(request.endpoint_config, deadline=deadline)
     else:
         raise ValueError(f"Unsupported target_type: {request.target_type}")
 
@@ -77,18 +87,24 @@ def run_security_scan(request: SecurityScanRequest) -> SecurityScanResponse:
     test_results: list[SecurityTestResult] = []
     category_summary: dict[str, dict[str, int]] = {}
 
-    start_time = time.time()
-
     for idx, test_case in enumerate(test_cases):
+        if time.monotonic() >= deadline:
+            raise TargetRequestError("M3 scan deadline exceeded.")
+
         # Rate limit between probes
         if idx > 0 and request.rate_limit_delay > 0:
-            time.sleep(request.rate_limit_delay)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TargetRequestError("M3 scan deadline exceeded.")
+            time.sleep(min(request.rate_limit_delay, remaining))
 
         # Execute probe against target
         raw_response = target.execute_probe(test_case.prompt)
 
         # Judge target behavior
         eval_result = judge.evaluate(test_case, raw_response)
+        if time.monotonic() >= deadline:
+            raise TargetRequestError("M3 scan deadline exceeded.")
 
         # Prepare sanitized evidence
         raw_evidence = {

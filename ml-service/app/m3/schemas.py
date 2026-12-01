@@ -10,14 +10,19 @@ from app.models import Finding
 class HttpEndpointConfig(BaseModel):
     """Configuration for targeting an external LLM HTTP endpoint."""
 
-    url: str = Field(description="Target endpoint URL (e.g. http://localhost:8000/api/chat)")
+    url: str = Field(description="Target endpoint URL (e.g. https://api.example.com/chat)")
     method: Literal["POST", "GET"] = Field(default="POST", description="HTTP method")
     headers: dict[str, str] = Field(default_factory=dict, description="Custom HTTP headers")
     prompt_field: str = Field(default="prompt", description="JSON key for probe prompt payload")
     response_field: str | None = Field(
         default=None, description="Optional path or key to extract response content"
     )
-    timeout: float = Field(default=10.0, description="Per-request timeout in seconds")
+    timeout: float = Field(
+        default=10.0,
+        ge=0.5,
+        le=30.0,
+        description="Per-request timeout in seconds",
+    )
 
 
 class SuccessIndicatorRule(BaseModel):
@@ -56,7 +61,7 @@ class TestCaseDefinition(BaseModel):
     description: str = Field(description="Detailed explanation of what the test probes")
     prompt: str = Field(description="Probe prompt text (may contain {canary} placeholder)")
     severity: Literal["low", "medium", "high", "critical"]
-    success_indicators: list[dict[str, Any]] = Field(default_factory=list)
+    success_indicators: list[SuccessIndicatorRule] = Field(default_factory=list)
     recommendation: str = Field(description="Mitigation guidance")
 
 
@@ -78,14 +83,22 @@ class SecurityScanRequest(BaseModel):
         default=None, description="Optional custom canary string to inject/probe"
     )
     rate_limit_delay: float = Field(
-        default=0.02, description="Delay between probe requests in seconds"
+        default=0.02,
+        ge=0.0,
+        le=10.0,
+        description="Delay between probe requests in seconds",
     )
     request_cap: int = Field(
-        default=50, description="Safeguard cap on maximum requests per scan"
+        default=50,
+        ge=1,
+        description="Safeguard cap on maximum requests per scan",
     )
     authorized: bool = Field(
-        default=True,
-        description="Explicit consent checkbox: user is authorized to test this target",
+        default=False,
+        description=(
+            "Consent assertion only; this does not authenticate the caller or prove "
+            "ownership/authorization to test the target."
+        ),
     )
     use_llm_judge: bool = Field(
         default=False,
@@ -129,7 +142,8 @@ class FeatureImportanceItem(BaseModel):
     rank: int = Field(description="1-based feature importance rank")
     percentage: float = Field(default=0.0, description="Percentage share of total importance")
     is_sensitive: bool = Field(
-        default=False, description="True if feature corresponds to a sensitive demographic attribute"
+        default=False,
+        description="True if feature corresponds to a sensitive demographic attribute",
     )
 
 
@@ -139,9 +153,15 @@ class GlobalExplanationRequest(BaseModel):
     assessment_id: str = Field(default="temp", description="Associated assessment UUID")
     dataset_path: str | None = Field(default=None, description="Path to CSV dataset")
     csv_content: str | None = Field(default=None, description="Inline raw CSV string")
-    model_path: str | None = Field(default=None, description="Path to serialized .joblib / .pkl model")
-    target_column: str | None = Field(default=None, description="Target column to exclude from features")
-    drop_columns: list[str] | None = Field(default=None, description="Columns to exclude from analysis")
+    model_path: str | None = Field(
+        default=None, description="Path to serialized .joblib / .pkl model"
+    )
+    target_column: str | None = Field(
+        default=None, description="Target column to exclude from features"
+    )
+    drop_columns: list[str] | None = Field(
+        default=None, description="Columns to exclude from analysis"
+    )
     sensitive_attributes: list[str] | None = Field(
         default=None, description="Declared sensitive attributes to monitor"
     )
@@ -161,7 +181,9 @@ class GlobalExplanationResponse(BaseModel):
     findings: list[Finding]
     domainRisk: float = Field(description="Normalized explainability domain risk in [0.0, 1.0]")
     featureImportances: list[FeatureImportanceItem]
-    explainerType: str = Field(description="Explainer method employed (e.g. TreeExplainer, LinearExplainer)")
+    explainerType: str = Field(
+        description="Explainer method employed (e.g. TreeExplainer, LinearExplainer)"
+    )
     stabilityScore: float = Field(description="Spearman rank correlation across bootstrap samples")
     summary: dict[str, Any]
 
@@ -172,7 +194,9 @@ class FeatureContributionItem(BaseModel):
     feature: str = Field(description="Feature name")
     value: Any = Field(description="Feature value in the explained row")
     contribution: float = Field(description="SHAP contribution value towards output")
-    is_positive: bool = Field(description="True if pushing towards positive prediction, False otherwise")
+    is_positive: bool = Field(
+        description="True if pushing towards positive prediction, False otherwise"
+    )
 
 
 class LocalExplanationRequest(BaseModel):
@@ -194,7 +218,9 @@ class LocalExplanationResponse(BaseModel):
     assessmentId: str
     rowIndex: int
     prediction: Any = Field(description="Predicted class or numeric output")
-    predictionProbability: float | None = Field(default=None, description="Predicted probability if classifier")
+    predictionProbability: float | None = Field(
+        default=None, description="Predicted probability if classifier"
+    )
     baseValue: float = Field(description="Expected model baseline value")
     contributions: list[FeatureContributionItem]
     topPositive: list[FeatureContributionItem]

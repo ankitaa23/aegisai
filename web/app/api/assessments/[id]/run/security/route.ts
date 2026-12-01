@@ -169,11 +169,17 @@ async function runSecurityScan(
   redactions: string[],
 ) {
   try {
+    const serviceToken = process.env.M3_SERVICE_TOKEN;
+    if (!serviceToken) {
+      throw new Error('M3 service authentication is not configured.');
+    }
+
     await updateScanStatus(scanId, { status: 'running', error: null });
     const rawResponse = await fetchMlService<unknown>(
       '/m3/security-scan',
       {
         method: 'POST',
+        headers: { Authorization: `Bearer ${serviceToken}` },
         body: JSON.stringify({
           assessment_id: assessmentId,
           target_type: targetType,

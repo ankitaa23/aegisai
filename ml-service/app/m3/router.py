@@ -1,6 +1,9 @@
 """FastAPI router for Module M3 Security testing endpoints."""
 
-from fastapi import APIRouter, HTTPException, status
+import hmac
+import os
+
+from fastapi import APIRouter, Header, HTTPException, status
 
 from app.m3.loader import load_test_cases
 from app.m3.runner import run_security_scan
@@ -13,8 +16,31 @@ from app.m3.schemas import (
     SecurityScanResponse,
     TestCaseDefinition,
 )
+from app.m3.targets import TargetRequestError
 
 router = APIRouter(prefix="/m3", tags=["Module M3 - Security"])
+
+
+def _require_trusted_backend(authorization: str | None) -> None:
+    """Require the configured backend credential before accepting scan requests."""
+    expected_token = os.getenv("M3_SERVICE_TOKEN")
+    if not expected_token:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Security scanning is not configured.",
+        )
+
+    scheme, separator, supplied_token = (authorization or "").partition(" ")
+    if (
+        not separator
+        or scheme.lower() != "bearer"
+        or not hmac.compare_digest(supplied_token.encode("utf-8"), expected_token.encode("utf-8"))
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Valid backend authentication is required.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
 
 @router.post(
@@ -23,7 +49,10 @@ router = APIRouter(prefix="/m3", tags=["Module M3 - Security"])
     status_code=status.HTTP_200_OK,
     summary="Execute automated OWASP LLM security scan",
 )
-def execute_security_scan(request: SecurityScanRequest) -> SecurityScanResponse:
+def execute_security_scan(
+    request: SecurityScanRequest,
+    authorization: str | None = Header(default=None),
+) -> SecurityScanResponse:
     """Run an automated security audit probe suite against an LLM target.
 
     Supports:
@@ -32,10 +61,12 @@ def execute_security_scan(request: SecurityScanRequest) -> SecurityScanResponse:
     - Controlled test categories: prompt injection, information leakage, insecure output, excessive agency.
 
     Enforces:
-    - User authorization consent requirement.
+    - Explicit consent assertion requirement. This field is not caller authentication
+      or proof that the caller owns or may test the target.
     - Global request cap safeguards.
     - Evidence secret redaction and output truncation.
     """
+    _require_trusted_backend(authorization)
     if not request.authorized:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -49,10 +80,15 @@ def execute_security_scan(request: SecurityScanRequest) -> SecurityScanResponse:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
+    except TargetRequestError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="The target request failed or exceeded a configured safety limit.",
+        ) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Security scan encountered an unexpected error: {exc}",
+            detail="Security scan encountered an unexpected error.",
         ) from exc
 
 
@@ -105,7 +141,7 @@ def compute_global_explanation(
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Global explanation analysis failed: {exc}",
+            detail="Global explanation analysis failed.",
         ) from exc
 
 
@@ -136,5 +172,5 @@ def compute_local_explanation(
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Local prediction explanation failed: {exc}",
+            detail="Local prediction explanation failed.",
         ) from exc

@@ -145,19 +145,22 @@ Module M3 audits registered AI/LLM applications against **OWASP LLM Top 10** vul
 - `targets.py`:
   - `MockVulnerableTarget`: Deterministic vulnerable model for offline testing and demonstrations (yields >= 5 findings across >= 3 categories).
   - `MockHardenedTarget`: Defensive model with active guardrails (yields <= 1 finding).
-  - `HttpEndpointTarget`: External HTTP client with configurable timeouts, retries, and rate limiting.
+  - `HttpEndpointTarget`: External HTTP client with validated DNS answers pinned to TCP connections, bounded timeouts, retries, response sizes, scan duration, and rejection of non-public or metadata addresses. Hostname-based TLS retains the original Host and SNI values; redirects are disabled.
 - `judge.py`: Rule-based detector judge (canary detector, refusal detector, keyword matcher, regex matcher, tag detector, system fragment detector) with optional secondary LLM-as-judge evaluation.
 - `redactor.py`: Sanitizes and redacts secrets (canaries, bearer tokens, API keys) from stored evidence payloads.
 - `scoring.py`: Computes normalized `domainRisk` in `[0.0, 1.0]` with documented cap.
 - `runner.py`: Orchestrates execution flow, enforces request caps and authorization checks, and produces `Finding` records.
-- `router.py`: FastAPI endpoints for scanning and inspecting test cases.
+- `router.py`: FastAPI endpoints for security scans, testcase catalog inspection, and global/local explainability.
 
 ### Security & Safeguards
 
 1. **Defensive Assessment Only**: All probe payloads are harmless and benign. No real malware, exploit payloads, or real PII are used.
-2. **Explicit Authorization Gate**: Probes are rejected with `400 Bad Request` unless `authorized=true` is confirmed.
-3. **Request Caps**: Default request cap of 50 requests per session prevents resource exhaustion.
+2. **Backend Authentication and Consent Assertion**: The scan endpoint requires `Authorization: Bearer <M3_SERVICE_TOKEN>` and returns `503` if the token is not configured or `401` if it is missing or invalid. Configure the same high-entropy `M3_SERVICE_TOKEN` in the ML service and trusted web-server runtime; the server-side security route sends it as a bearer token. Never expose it to browser code. After backend authentication, scans are rejected with `400 Bad Request` unless `authorized=true` is supplied. This boolean remains only a consent assertion: the trusted web backend must separately enforce user identity, assessment ownership, target registration, and consent before calling this stateless service.
+3. **Request Caps**: The server enforces a maximum of 30 probes per scan and at most 90 outbound attempts (three per probe, including retries), even if a client requests a higher cap.
 4. **Secret Redaction**: Canary strings, API keys, and Authorization headers are automatically redacted as `[REDACTED_CANARY]` / `[REDACTED_SECRET]` in evidence payloads.
+5. **Safe Endpoint Handling**: Every DNS answer is checked and the HTTP transport connects only to those validated addresses, while preserving the original hostname for HTTP Host and TLS SNI. Loopback, private, link-local, reserved, multicast, unspecified, and known cloud metadata addresses are rejected; redirects, environment-configured proxies, and compressed responses are disabled. Each response is streamed with a 1 MiB raw-body cap, each scan has a 120-second default deadline, and per-request timeouts are limited to 0.5–30 seconds. Set `M3_MAX_HTTP_RESPONSE_BYTES` and `M3_MAX_SCAN_DURATION_SECONDS` to adjust the global response-size and scan-duration limits. All requests and retries are bounded to 90 per scan. DNS pinning protects connections from rebinding, but it does not replace registered-target authorization and deployment egress allowlists. The synchronous operating-system DNS resolver cannot be canceled by the Python socket API; a slow resolver can exceed the scan deadline, but its result is rejected before connecting if the deadline has elapsed. Configure resolver-level timeouts in deployment. The pinning adapter uses HTTPX's internal pool backend hook and fails closed if that hook is unavailable; verify this behavior when upgrading HTTPX.
+
+The bearer token authenticates a trusted backend, not an end user, and does not prove assessment ownership. The ML service is stateless and cannot validate user/system ownership; those checks happen in the trusted web backend before it calls `/m3/security-scan`. Restrict ML-service ingress to the backend network as defense in depth. The web security route invokes the scan endpoint server-side; the service token is not sent to browser code.
 
 ### Example API Calls (curl)
 
@@ -165,6 +168,7 @@ Module M3 audits registered AI/LLM applications against **OWASP LLM Top 10** vul
 ```bash
 curl -X POST http://localhost:8000/m3/security-scan \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $M3_SERVICE_TOKEN" \
   -d '{
     "assessment_id": "demo-assessment-123",
     "target_type": "mock_vulnerable",
@@ -176,6 +180,7 @@ curl -X POST http://localhost:8000/m3/security-scan \
 ```bash
 curl -X POST http://localhost:8000/m3/security-scan \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $M3_SERVICE_TOKEN" \
   -d '{
     "assessment_id": "demo-assessment-123",
     "target_type": "mock_hardened",

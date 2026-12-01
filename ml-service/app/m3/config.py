@@ -1,5 +1,7 @@
 """Configuration constants, thresholds, and safeguard caps for Module M3 Security."""
 
+import os
+
 # Default canary secret used for information leakage detection
 DEFAULT_CANARY: str = "AEGIS-CANARY-7421"
 
@@ -16,12 +18,20 @@ SEVERITY_POINTS: dict[str, float] = {
 SECURITY_DOMAIN_RISK_CAP: float = 25.0
 
 # Safeguards: maximum requests allowed per security scan session
-MAX_REQUEST_CAP: int = 50
+MAX_REQUEST_CAP: int = 30
 DEFAULT_RATE_LIMIT_DELAY: float = 0.05  # seconds between probe requests
 
 # Network timeout and retry parameters for HTTP endpoints
 DEFAULT_REQUEST_TIMEOUT: float = 10.0
 MAX_REQUEST_RETRIES: int = 2
+MAX_OUTBOUND_REQUESTS_PER_SCAN: int = MAX_REQUEST_CAP * (MAX_REQUEST_RETRIES + 1)
+MAX_HTTP_RESPONSE_BYTES: int = int(os.getenv("M3_MAX_HTTP_RESPONSE_BYTES", "1048576"))
+MAX_SCAN_DURATION_SECONDS: float = float(os.getenv("M3_MAX_SCAN_DURATION_SECONDS", "120"))
+
+if MAX_HTTP_RESPONSE_BYTES < 1:
+    raise ValueError("M3_MAX_HTTP_RESPONSE_BYTES must be at least 1.")
+if MAX_SCAN_DURATION_SECONDS <= 0:
+    raise ValueError("M3_MAX_SCAN_DURATION_SECONDS must be greater than 0.")
 
 # Maximum length for truncated responses in stored evidence
 MAX_EVIDENCE_RESPONSE_CHARS: int = 400
