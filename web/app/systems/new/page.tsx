@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
+import { useSession } from 'next-auth/react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
@@ -58,8 +59,13 @@ const SENSITIVE_ATTRIBUTE_OPTIONS = [
 
 export default function NewSystemWizardPage() {
   const router = useRouter();
+  const { data: session } = useSession();
+  const draftKey = session?.user?.id
+    ? `${LOCAL_STORAGE_KEY}:${session.user.id}`
+    : null;
   const [currentStep, setCurrentStep] = useState<number>(1);
   const [maxAccessibleStep, setMaxAccessibleStep] = useState<number>(1);
+  const [loadedDraftKey, setLoadedDraftKey] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
@@ -119,8 +125,9 @@ export default function NewSystemWizardPage() {
 
   // Load draft from localStorage on initial render
   useEffect(() => {
+    if (!draftKey) return;
     try {
-      const saved = localStorage.getItem(LOCAL_STORAGE_KEY);
+      const saved = localStorage.getItem(draftKey);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed.step1) step1Form.reset(parsed.step1);
@@ -131,16 +138,21 @@ export default function NewSystemWizardPage() {
         if (parsed.datasetFiles) setDatasetFiles(parsed.datasetFiles);
         if (parsed.modelFiles) setModelFiles(parsed.modelFiles);
         if (parsed.docFiles) setDocFiles(parsed.docFiles);
-        if (parsed.llmConfig) setLlmConfig(parsed.llmConfig);
+        if (parsed.llmConfig) {
+          setLlmConfig({ ...parsed.llmConfig, authHeaderValue: '' });
+        }
         if (parsed.riskSuggestion) setRiskSuggestion(parsed.riskSuggestion);
       }
     } catch (e) {
       console.warn('Failed to restore draft from localStorage:', e);
+    } finally {
+      setLoadedDraftKey(draftKey);
     }
-  }, [step1Form, step2Form, step4Form]);
+  }, [draftKey, step1Form, step2Form, step4Form]);
 
   // Persist draft to localStorage on changes
   useEffect(() => {
+    if (!draftKey || loadedDraftKey !== draftKey) return;
     try {
       const draft = {
         currentStep,
@@ -151,16 +163,18 @@ export default function NewSystemWizardPage() {
         datasetFiles,
         modelFiles,
         docFiles,
-        llmConfig,
+        llmConfig: { ...llmConfig, authHeaderValue: '' },
         riskSuggestion,
       };
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(draft));
+      localStorage.setItem(draftKey, JSON.stringify(draft));
     } catch (e) {
       console.warn('Failed to save draft to localStorage:', e);
     }
   }, [
     currentStep,
     maxAccessibleStep,
+    draftKey,
+    loadedDraftKey,
     step1Form,
     step2Form,
     step4Form,
@@ -285,7 +299,7 @@ export default function NewSystemWizardPage() {
 
   const handleResetDraft = () => {
     if (confirm('Are you sure you want to discard your draft and start over?')) {
-      localStorage.removeItem(LOCAL_STORAGE_KEY);
+      if (draftKey) localStorage.removeItem(draftKey);
       step1Form.reset();
       step2Form.reset();
       step4Form.reset();
@@ -413,7 +427,7 @@ export default function NewSystemWizardPage() {
       const createdSystem = resJson.data;
 
       // Clear draft after successful creation
-      localStorage.removeItem(LOCAL_STORAGE_KEY);
+      if (draftKey) localStorage.removeItem(draftKey);
 
       // Redirect to system details page
       router.push(`/systems/${createdSystem.id}`);

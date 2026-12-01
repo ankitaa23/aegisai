@@ -6,8 +6,10 @@ import { GET, POST } from './route';
 
 const mocks = vi.hoisted(() => ({
   scheduled: [] as Array<() => Promise<void>>,
+  auth: vi.fn(),
   fetchMlService: vi.fn(),
   assessmentFindUnique: vi.fn(),
+  assessmentFindFirst: vi.fn(),
   assessmentUpdate: vi.fn(),
   analysisJobFindFirst: vi.fn(),
   analysisJobCreate: vi.fn(),
@@ -17,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   findingFindMany: vi.fn(),
   transaction: vi.fn(),
 }));
+
+vi.mock('@/auth', () => ({ auth: mocks.auth }));
 
 vi.mock('next/server', async (importOriginal) => {
   const actual = await importOriginal<typeof import('next/server')>();
@@ -35,6 +39,7 @@ vi.mock('@/lib/prisma', () => ({
   prisma: {
     assessment: {
       findUnique: mocks.assessmentFindUnique,
+      findFirst: mocks.assessmentFindFirst,
       update: mocks.assessmentUpdate,
     },
     analysisJob: {
@@ -73,6 +78,7 @@ function finding(id: string, domain: 'data_quality' | 'fairness', checkId: strin
 }
 
 function setAssessmentFixture() {
+  mocks.assessmentFindFirst.mockResolvedValue({ id: assessmentId });
   mocks.assessmentFindUnique.mockResolvedValue({
     id: assessmentId,
     status: 'intake_complete',
@@ -128,6 +134,7 @@ function fairnessResponse() {
 describe('POST /api/assessments/[id]/run/data-risk', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.auth.mockResolvedValue({ user: { id: 'user-a' } });
     mocks.scheduled.length = 0;
     setAssessmentFixture();
   });
@@ -328,6 +335,7 @@ describe('POST /api/assessments/[id]/run/data-risk', () => {
 describe('GET /api/assessments/[id]/run/data-risk', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.auth.mockResolvedValue({ user: { id: 'user-a' } });
     mocks.scheduled.length = 0;
   });
 
@@ -343,5 +351,53 @@ describe('GET /api/assessments/[id]/run/data-risk', () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ data: null });
+  });
+
+  it('rejects unauthenticated and cross-user requests before starting analysis', async () => {
+    const request = new NextRequest(`http://localhost/api/assessments/${assessmentId}/run/data-risk`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+
+    mocks.auth.mockResolvedValueOnce(null);
+    const unauthenticated = await POST(request, { params: Promise.resolve({ id: assessmentId }) });
+    expect(unauthenticated.status).toBe(401);
+
+    mocks.assessmentFindFirst.mockResolvedValueOnce(null);
+    const crossUser = await POST(request, { params: Promise.resolve({ id: assessmentId }) });
+    expect(crossUser.status).toBe(404);
+    expect(mocks.fetchMlService).not.toHaveBeenCalled();
+    expect(mocks.analysisJobCreate).not.toHaveBeenCalled();
+    expect(mocks.findingDeleteMany).not.toHaveBeenCalled();
+  });
+
+  it('does not return an in-memory job for a different assessment', async () => {
+    const demoAssessmentId = 'asmt-hr-01';
+    const foreignJobId = 'foreign-job-for-another-assessment';
+    mocks.assessmentFindFirst.mockResolvedValueOnce({ id: demoAssessmentId });
+    mocks.analysisJobFindFirst.mockRejectedValueOnce(new Error('Database unavailable'));
+    dbStore.analysisJobs.set(foreignJobId, {
+      id: foreignJobId,
+      assessmentId: 'assessment-owned-by-user-b',
+      status: 'completed',
+      targetColumn: null,
+      error: null,
+      metrics: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    try {
+      const response = await GET(
+        new NextRequest(`http://localhost/api/assessments/${demoAssessmentId}/run/data-risk?jobId=${foreignJobId}`),
+        { params: Promise.resolve({ id: demoAssessmentId }) },
+      );
+
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: { message: 'Assessment not found' } });
+    } finally {
+      dbStore.analysisJobs.delete(foreignJobId);
+    }
   });
 });

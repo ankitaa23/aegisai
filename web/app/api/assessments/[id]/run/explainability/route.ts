@@ -15,6 +15,11 @@ import {
 } from '@/lib/m3-analysis';
 import type { ExplainabilityResult, LocalExplanation } from '@/lib/types/m3';
 import type { Finding } from '@/lib/types/finding';
+import {
+  getAuthenticatedUser,
+  ownedAssessmentAccess,
+  unauthorizedResponse,
+} from '@/lib/authz';
 
 export const maxDuration = 60;
 
@@ -193,7 +198,13 @@ export async function GET(
   _request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const user = await getAuthenticatedUser();
+  if (!user) return unauthorizedResponse();
+
   const { id: assessmentId } = await params;
+  const accessError = await ownedAssessmentAccess(user.id, assessmentId);
+  if (accessError) return accessError;
+
   try {
     const result = await findStoredResult(assessmentId);
     return NextResponse.json({ data: result });
@@ -210,7 +221,13 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const user = await getAuthenticatedUser();
+  if (!user) return unauthorizedResponse();
+
   const { id: assessmentId } = await params;
+  const accessError = await ownedAssessmentAccess(user.id, assessmentId);
+  if (accessError) return accessError;
+
   let body: unknown;
   try {
     body = await request.json();

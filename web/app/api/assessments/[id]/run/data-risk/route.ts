@@ -11,6 +11,12 @@ import { fetchMlService, MlServiceError } from '@/lib/mlClient';
 import type { DataRiskJob, DataRiskMetrics } from '@/lib/types/data-risk';
 import type { Finding } from '@/lib/types/finding';
 import type { AssessmentStatus } from '@/lib/types/system';
+import {
+  getAuthenticatedUser,
+  notFoundResponse,
+  ownedAssessmentAccess,
+  unauthorizedResponse,
+} from '@/lib/authz';
 
 export const maxDuration = 60;
 
@@ -616,7 +622,13 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const user = await getAuthenticatedUser();
+  if (!user) return unauthorizedResponse();
+
   const { id: assessmentId } = await params;
+  const accessError = await ownedAssessmentAccess(user.id, assessmentId);
+  if (accessError) return accessError;
+
   let body: unknown;
 
   try {
@@ -776,7 +788,13 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const user = await getAuthenticatedUser();
+  if (!user) return unauthorizedResponse();
+
   const { id: assessmentId } = await params;
+  const accessError = await ownedAssessmentAccess(user.id, assessmentId);
+  if (accessError) return accessError;
+
   const jobId = request.nextUrl.searchParams.get('jobId');
 
   try {
@@ -798,6 +816,10 @@ export async function GET(
       : Array.from(dbStore.analysisJobs.values())
           .filter((job) => job.assessmentId === assessmentId)
           .sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
+
+    if (memoryJob && memoryJob.assessmentId !== assessmentId) {
+      return notFoundResponse('Assessment');
+    }
 
     if (memoryJob) {
       const findings = Array.from(dbStore.findings.values()).filter(
@@ -822,7 +844,10 @@ export async function GET(
     : Array.from(dbStore.analysisJobs.values())
         .filter((job) => job.assessmentId === assessmentId)
         .sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
-  if (!memoryJob || memoryJob.assessmentId !== assessmentId) {
+  if (memoryJob && memoryJob.assessmentId !== assessmentId) {
+    return notFoundResponse('Assessment');
+  }
+  if (!memoryJob) {
     return NextResponse.json({ data: null });
   }
 

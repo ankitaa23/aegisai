@@ -10,6 +10,13 @@ vi.mock('next/navigation', () => ({
   }),
 }));
 
+vi.mock('next-auth/react', () => ({
+  useSession: () => ({
+    data: { user: { id: 'user-a' } },
+    status: 'authenticated',
+  }),
+}));
+
 describe('NewSystemWizardPage Component', () => {
   beforeEach(() => {
     localStorage.clear();

@@ -13,6 +13,12 @@ import {
 } from '@/lib/m3-analysis';
 import type { SecurityScanResult, SecurityTestResult } from '@/lib/types/m3';
 import type { Finding } from '@/lib/types/finding';
+import {
+  getAuthenticatedUser,
+  notFoundResponse,
+  ownedAssessmentAccess,
+  unauthorizedResponse,
+} from '@/lib/authz';
 
 export const maxDuration = 60;
 
@@ -304,7 +310,13 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const user = await getAuthenticatedUser();
+  if (!user) return unauthorizedResponse();
+
   const { id: assessmentId } = await params;
+  const accessError = await ownedAssessmentAccess(user.id, assessmentId);
+  if (accessError) return accessError;
+
   let body: unknown;
   try {
     body = await request.json();
@@ -451,7 +463,13 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const user = await getAuthenticatedUser();
+  if (!user) return unauthorizedResponse();
+
   const { id: assessmentId } = await params;
+  const accessError = await ownedAssessmentAccess(user.id, assessmentId);
+  if (accessError) return accessError;
+
   const scanId = request.nextUrl.searchParams.get('scanId');
 
   try {
@@ -480,6 +498,9 @@ export async function GET(
       : Array.from(dbStore.securityScans.values())
           .filter((scan) => scan.assessmentId === assessmentId)
           .sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
+    if (memoryScan && memoryScan.assessmentId !== assessmentId) {
+      return notFoundResponse('Assessment');
+    }
     if (memoryScan) {
       return NextResponse.json({
         data: {
@@ -505,7 +526,10 @@ export async function GET(
     : Array.from(dbStore.securityScans.values())
         .filter((scan) => scan.assessmentId === assessmentId)
         .sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
-  if (!memoryScan || memoryScan.assessmentId !== assessmentId) {
+  if (memoryScan && memoryScan.assessmentId !== assessmentId) {
+    return notFoundResponse('Assessment');
+  }
+  if (!memoryScan) {
     return NextResponse.json({
       data: { scan: null, registeredTargetAvailable: await registeredTargetIsAvailable(assessmentId) },
     });

@@ -3,6 +3,8 @@ import { NextRequest } from 'next/server';
 import { GET, POST } from './route';
 
 const mocks = vi.hoisted(() => ({
+  auth: vi.fn(),
+  assessmentFindFirst: vi.fn(),
   fetchMlService: vi.fn(),
   loadM3Assessment: vi.fn(),
   readM3Artifact: vi.fn(),
@@ -19,6 +21,8 @@ const mocks = vi.hoisted(() => ({
   resultUpsert: vi.fn(),
   transaction: vi.fn(),
 }));
+
+vi.mock('@/auth', () => ({ auth: mocks.auth }));
 
 vi.mock('@/lib/mlClient', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/mlClient')>();
@@ -37,6 +41,7 @@ vi.mock('@/lib/m3-analysis', () => ({
 
 vi.mock('@/lib/prisma', () => ({
   prisma: {
+    assessment: { findFirst: mocks.assessmentFindFirst },
     explainabilityResult: {
       findUnique: mocks.resultFindUnique,
       update: mocks.resultUpdate,
@@ -99,6 +104,7 @@ function storedGlobalResult() {
 }
 
 function setupAssessment() {
+  mocks.assessmentFindFirst.mockResolvedValue({ id: assessmentId });
   mocks.loadM3Assessment.mockResolvedValue({
     id: assessmentId,
     runSecurity: true,
@@ -139,7 +145,29 @@ function request(body: unknown) {
 describe('POST /api/assessments/[id]/run/explainability', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.auth.mockResolvedValue({ user: { id: 'user-a' } });
     setupAssessment();
+  });
+
+  it('rejects unauthenticated and cross-user requests before invoking ML or persisting results', async () => {
+    const explainRequest = () => request({ operation: 'global' });
+
+    mocks.auth.mockResolvedValueOnce(null);
+    const unauthenticated = await POST(
+      explainRequest(),
+      { params: Promise.resolve({ id: assessmentId }) },
+    );
+    expect(unauthenticated.status).toBe(401);
+
+    mocks.assessmentFindFirst.mockResolvedValueOnce(null);
+    const crossUser = await POST(
+      explainRequest(),
+      { params: Promise.resolve({ id: assessmentId }) },
+    );
+    expect(crossUser.status).toBe(404);
+    expect(mocks.fetchMlService).not.toHaveBeenCalled();
+    expect(mocks.resultUpsert).not.toHaveBeenCalled();
+    expect(mocks.findingDeleteMany).not.toHaveBeenCalled();
   });
 
   it('runs global SHAP, persists contract-shaped findings, and returns chart data', async () => {
@@ -270,6 +298,7 @@ describe('POST /api/assessments/[id]/run/explainability', () => {
 describe('GET /api/assessments/[id]/run/explainability', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.auth.mockResolvedValue({ user: { id: 'user-a' } });
     setupAssessment();
   });
 
@@ -287,5 +316,26 @@ describe('GET /api/assessments/[id]/run/explainability', () => {
     expect(payload.data.assessmentId).toBe(assessmentId);
     expect(payload.data.featureImportances).toHaveLength(2);
     expect(payload.data.findings).toHaveLength(1);
+  });
+
+  it('rejects unauthenticated and cross-user result reads', async () => {
+    const getRequest = () =>
+      new NextRequest(`http://localhost/api/assessments/${assessmentId}/run/explainability`);
+
+    mocks.auth.mockResolvedValueOnce(null);
+    const unauthenticated = await GET(
+      getRequest(),
+      { params: Promise.resolve({ id: assessmentId }) },
+    );
+    expect(unauthenticated.status).toBe(401);
+
+    mocks.assessmentFindFirst.mockResolvedValueOnce(null);
+    const crossUser = await GET(
+      getRequest(),
+      { params: Promise.resolve({ id: assessmentId }) },
+    );
+    expect(crossUser.status).toBe(404);
+    expect(mocks.resultFindUnique).not.toHaveBeenCalled();
+    expect(mocks.findingFindMany).not.toHaveBeenCalled();
   });
 });

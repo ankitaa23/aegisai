@@ -5,16 +5,30 @@ import { dbStore } from '@/lib/store';
 import { Artifact, ArtifactKind } from '@/lib/types/system';
 import { LocalStorageProvider } from '@/lib/storage';
 import { artifactUploadSchema, sanitizeFilename } from '@/lib/m1-validation';
+import {
+  getAuthenticatedUser,
+  ownedAssessmentAccess,
+  ownedAssessmentWhere,
+  unauthorizedResponse,
+} from '@/lib/authz';
 
 const storage = new LocalStorageProvider(path.join(process.cwd(), 'storage'));
 
 export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const user = await getAuthenticatedUser();
+  if (!user) return unauthorizedResponse();
+
   try {
     const { id } = await params;
+    const accessError = await ownedAssessmentAccess(user.id, id);
+    if (accessError) return accessError;
 
     try {
       const artifacts = await prisma.artifact.findMany({
-        where: { assessmentId: id },
+        where: {
+          assessmentId: id,
+          assessment: { is: { aiSystem: { is: { createdByUserId: user.id } } } },
+        },
         orderBy: { uploadedAt: 'desc' },
       });
       if (artifacts && artifacts.length > 0) {
@@ -43,8 +57,14 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
 }
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const user = await getAuthenticatedUser();
+  if (!user) return unauthorizedResponse();
+
   try {
     const { id: assessmentId } = await params;
+    const accessError = await ownedAssessmentAccess(user.id, assessmentId);
+    if (accessError) return accessError;
+
     const contentType = request.headers.get('content-type') || '';
 
     if (contentType.includes('multipart/form-data')) {
@@ -70,8 +90,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       const storageKey = await storage.uploadFile(buffer, filename);
 
       try {
-        const assessment = await prisma.assessment.findUnique({
-          where: { id: assessmentId },
+        const assessment = await prisma.assessment.findFirst({
+          where: ownedAssessmentWhere(user.id, assessmentId),
           select: { id: true },
         });
 

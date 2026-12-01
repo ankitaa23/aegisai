@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { dbStore } from '@/lib/store';
+import { prisma } from '@/lib/prisma';
 import { LocalStorageProvider } from '@/lib/storage';
+import {
+  getAuthenticatedUser,
+  ownedArtifactWhere,
+  ownedAssessmentAccess,
+  unauthorizedResponse,
+} from '@/lib/authz';
 
 const storage = new LocalStorageProvider('./storage/uploads');
 
@@ -8,15 +15,35 @@ export async function DELETE(
   _request: NextRequest,
   { params }: { params: Promise<{ id: string; artifactId: string }> }
 ) {
+  const user = await getAuthenticatedUser();
+  if (!user) return unauthorizedResponse();
+
   try {
     const { id: assessmentId, artifactId } = await params;
+    const accessError = await ownedAssessmentAccess(user.id, assessmentId);
+    if (accessError) return accessError;
+
+    const databaseArtifact = await prisma.artifact.findFirst({
+      where: ownedArtifactWhere(user.id, artifactId, assessmentId),
+    });
+    if (databaseArtifact) {
+      await storage.deleteFile(databaseArtifact.storageKey);
+      const deleted = await prisma.artifact.deleteMany({
+        where: ownedArtifactWhere(user.id, artifactId, assessmentId),
+      });
+      if (deleted.count === 0) {
+        return NextResponse.json({ error: 'Artifact not found' }, { status: 404 });
+      }
+      return NextResponse.json({ data: { success: true, message: 'Artifact deleted' } });
+    }
+
     const assessment = dbStore.assessments.get(assessmentId);
     if (!assessment) {
       return NextResponse.json({ error: 'Assessment not found' }, { status: 404 });
     }
 
     const artifact = dbStore.artifacts.get(artifactId);
-    if (!artifact) {
+    if (!artifact || artifact.assessmentId !== assessmentId) {
       return NextResponse.json({ error: 'Artifact not found' }, { status: 404 });
     }
 

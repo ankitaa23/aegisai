@@ -1,7 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { dbStore } from '@/lib/store';
-import { AiSystem, Assessment, Artifact } from '@/lib/types/system';
 import { suggestRiskTier } from '@/lib/riskHelper';
 import {
   artifactKindEnum,
@@ -11,6 +9,11 @@ import {
 } from '@/lib/m1-validation';
 import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
+import {
+  getAuthenticatedUser,
+  ownedSystemWhere,
+  unauthorizedResponse,
+} from '@/lib/authz';
 
 const createSystemApiSchema = z.object({
   name: z.string().min(3).max(100),
@@ -49,51 +52,33 @@ const createSystemApiSchema = z.object({
       })
     )
     .optional(),
-});
+}).strict();
 
-function sanitizeSystem<T extends { llmConfig?: unknown }>(system: T) {
+function sanitizeSystem<
+  T extends { llmConfig?: unknown; createdByUserId?: string | null },
+>(system: T) {
+  const { createdByUserId: _createdByUserId, ...publicSystem } = system;
+  void _createdByUserId;
   return {
-    ...system,
+    ...publicSystem,
     llmConfig: system.llmConfig ? maskLlmConfig(system.llmConfig) : undefined,
   };
 }
 
 export async function GET(request: NextRequest) {
+  const user = await getAuthenticatedUser();
+  if (!user) return unauthorizedResponse();
+
   try {
     const { searchParams } = new URL(request.url);
     const search = searchParams.get('search')?.toLowerCase().trim() || '';
     const riskTier = searchParams.get('riskTier') || '';
     const modelType = searchParams.get('modelType') || '';
 
-    // Attempt Prisma first
-    try {
-      const dbSystems = await prisma.aiSystem.findMany({
-        orderBy: { createdAt: 'desc' },
-      });
-      if (dbSystems && dbSystems.length > 0) {
-        let list = dbSystems;
-        if (search) {
-          list = list.filter(
-            (s) =>
-              s.name.toLowerCase().includes(search) ||
-              s.description?.toLowerCase().includes(search) ||
-              s.domainContext.toLowerCase().includes(search) ||
-              s.owner.toLowerCase().includes(search)
-          );
-        }
-        if (riskTier && riskTier !== 'all') {
-          list = list.filter((s) => s.riskTier === riskTier);
-        }
-        if (modelType && modelType !== 'all') {
-          list = list.filter((s) => s.modelType === modelType);
-        }
-        return NextResponse.json({ data: list.map(sanitizeSystem) });
-      }
-    } catch {
-      // Fallback to in-memory store
-    }
-
-    let list = Array.from(dbStore.systems.values());
+    let list = await prisma.aiSystem.findMany({
+      where: ownedSystemWhere(user.id),
+      orderBy: { createdAt: 'desc' },
+    });
     if (search) {
       list = list.filter(
         (s) =>
@@ -109,21 +94,20 @@ export async function GET(request: NextRequest) {
     if (modelType && modelType !== 'all') {
       list = list.filter((s) => s.modelType === modelType);
     }
-    list.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
-
-    return NextResponse.json({
-      data: list.map(sanitizeSystem),
-    });
+    return NextResponse.json({ data: list.map(sanitizeSystem) });
   } catch (error) {
     console.error('Error fetching systems:', error);
     return NextResponse.json(
-      { error: 'Failed to retrieve AI systems' },
-      { status: 500 }
+      { error: { message: 'Failed to retrieve AI systems.' } },
+      { status: 503 }
     );
   }
 }
 
 export async function POST(request: NextRequest) {
+  const user = await getAuthenticatedUser();
+  if (!user) return unauthorizedResponse();
+
   try {
     const body = await request.json();
     const parsed = createSystemApiSchema.safeParse(body);
@@ -139,9 +123,6 @@ export async function POST(request: NextRequest) {
     }
 
     const data = parsed.data;
-    const systemId = `sys-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-    const now = new Date().toISOString();
-
     const suggestion = suggestRiskTier(data.domainContext, data.modelType);
     const riskTier = data.riskTier || suggestion.suggestedTier;
     const llmConfig: Prisma.InputJsonObject | undefined = data.llmConfig
@@ -160,99 +141,52 @@ export async function POST(request: NextRequest) {
         }
       : undefined;
 
-    // Attempt Prisma persistence
-    try {
-      const createdDbSystem = await prisma.aiSystem.create({
-        data: {
-          name: data.name,
-          description: data.description || '',
-          purpose: data.purpose,
-          intendedUse: data.intendedUse,
-          modelType: data.modelType,
-          domainContext: data.domainContext,
-          sensitiveAttributes: data.sensitiveAttributes,
-          riskTier,
-          owner: data.owner,
-          llmConfig,
-        },
-      });
-      return NextResponse.json(
-        { data: sanitizeSystem(createdDbSystem) },
-        { status: 201 }
-      );
-    } catch {
-      // Fallback to in-memory store
-    }
-
-    const newSystem: AiSystem = {
-      id: systemId,
-      name: data.name,
-      description: data.description,
-      purpose: data.purpose,
-      intendedUse: data.intendedUse,
-      modelType: data.modelType,
-      domainContext: data.domainContext,
-      sensitiveAttributes: data.sensitiveAttributes,
-      riskTier,
-      suggestedRiskTier: suggestion.suggestedTier,
-      riskRationale: suggestion.rationale,
-      owner: data.owner,
-      llmConfig: data.llmConfig,
-      createdAt: now,
-      updatedAt: now,
-      assessments: [],
-      artifacts: [],
-    };
-
-    if (data.assessmentScope) {
-      const assessmentId = `asmt-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-      const assessmentArtifacts: Artifact[] = [];
-
-      if (data.artifacts && data.artifacts.length > 0) {
-        data.artifacts.forEach((art, index) => {
-          const artifactRecord: Artifact = {
-            id: `art-${Date.now()}-${index}`,
-            assessmentId,
-            kind: art.kind,
-            filename: art.filename,
-            mime: art.mime,
-            size: art.size,
-            storageKey: art.storageKey || `uploads/${art.filename}`,
-            uploadedAt: now,
-          };
-          dbStore.artifacts.set(artifactRecord.id, artifactRecord);
-          assessmentArtifacts.push(artifactRecord);
-        });
-      }
-
-      const initialAssessment: Assessment = {
-        id: assessmentId,
-        systemId,
-        status: assessmentArtifacts.length > 0 ? 'intake_complete' : 'draft',
-        runDataRisk: data.assessmentScope.runDataRisk,
-        runSecurity: data.assessmentScope.runSecurity,
-        runGovernance: data.assessmentScope.runGovernance,
-        createdAt: now,
-        updatedAt: now,
-        artifacts: assessmentArtifacts,
-      };
-
-      dbStore.assessments.set(assessmentId, initialAssessment);
-      newSystem.assessments = [initialAssessment];
-      newSystem.artifacts = assessmentArtifacts;
-    }
-
-    dbStore.systems.set(systemId, newSystem);
-
+    const createdDbSystem = await prisma.aiSystem.create({
+      data: {
+        createdByUserId: user.id,
+        name: data.name,
+        description: data.description || '',
+        purpose: data.purpose,
+        intendedUse: data.intendedUse,
+        modelType: data.modelType,
+        domainContext: data.domainContext,
+        sensitiveAttributes: data.sensitiveAttributes,
+        riskTier,
+        owner: data.owner,
+        llmConfig,
+        assessments: data.assessmentScope
+          ? {
+              create: {
+                status: data.artifacts?.length ? 'intake_complete' : 'draft',
+                runDataRisk: data.assessmentScope.runDataRisk,
+                runSecurity: data.assessmentScope.runSecurity,
+                runGovernance: data.assessmentScope.runGovernance,
+                artifacts: data.artifacts?.length
+                  ? {
+                      create: data.artifacts.map((artifact) => ({
+                        kind: artifact.kind,
+                        filename: artifact.filename,
+                        mime: artifact.mime,
+                        size: artifact.size,
+                        storageKey: artifact.storageKey || `uploads/${artifact.filename}`,
+                      })),
+                    }
+                  : undefined,
+              },
+            }
+          : undefined,
+      },
+      include: { assessments: { include: { artifacts: true } } },
+    });
     return NextResponse.json(
-      { data: sanitizeSystem(newSystem) },
+      { data: sanitizeSystem(createdDbSystem) },
       { status: 201 }
     );
   } catch (error) {
     console.error('Error creating AI system:', error);
     return NextResponse.json(
-      { error: 'Internal server error creating AI system' },
-      { status: 500 }
+      { error: { message: 'Unable to create AI system.' } },
+      { status: 503 }
     );
   }
 }

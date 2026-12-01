@@ -4,6 +4,12 @@ import { dbStore } from '@/lib/store';
 import { Assessment } from '@/lib/types/system';
 import { assessmentStatusEnum } from '@/lib/m1-validation';
 import { z } from 'zod';
+import {
+  getAuthenticatedUser,
+  ownedSystemAccess,
+  ownedSystemWhere,
+  unauthorizedResponse,
+} from '@/lib/authz';
 
 const createAssessmentSchema = z.object({
   runDataRisk: z.boolean().default(true),
@@ -16,12 +22,17 @@ export async function GET(
   _request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const user = await getAuthenticatedUser();
+  if (!user) return unauthorizedResponse();
+
   try {
     const { id } = await params;
+    const accessError = await ownedSystemAccess(user.id, id);
+    if (accessError) return accessError;
 
     try {
       const assessments = await prisma.assessment.findMany({
-        where: { aiSystemId: id },
+        where: { aiSystemId: id, aiSystem: { is: { createdByUserId: user.id } } },
         include: { artifacts: true },
         orderBy: { createdAt: 'desc' },
       });
@@ -54,8 +65,14 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const user = await getAuthenticatedUser();
+  if (!user) return unauthorizedResponse();
+
   try {
     const { id } = await params;
+    const accessError = await ownedSystemAccess(user.id, id);
+    if (accessError) return accessError;
+
     const body = await request.json();
     const parsed = createAssessmentSchema.safeParse(body);
 
@@ -69,7 +86,9 @@ export async function POST(
     const now = new Date().toISOString();
 
     try {
-      const system = await prisma.aiSystem.findUnique({ where: { id } });
+      const system = await prisma.aiSystem.findFirst({
+        where: ownedSystemWhere(user.id, id),
+      });
       if (system) {
         const created = await prisma.assessment.create({
           data: {
