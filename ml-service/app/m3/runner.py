@@ -1,182 +1,191 @@
-"""Controlled M3 security test runner."""
+"""Security scan runner orchestrating test case execution, judgment, and evidence capture."""
 
-import ipaddress
 import time
 import uuid
-from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
-import httpx
-import yaml
-
-from app.llm import LLMClient
+from app.m3.config import (
+    DEFAULT_CANARY,
+    MAX_REQUEST_CAP,
+    MAX_SCAN_DURATION_SECONDS,
+    SUPPORTED_CATEGORIES,
+)
+from app.m3.judge import SecurityJudge
+from app.m3.loader import load_test_cases
+from app.m3.redactor import sanitize_evidence_payload
+from app.m3.schemas import (
+    SecurityScanRequest,
+    SecurityScanResponse,
+    SecurityTestResult,
+)
+from app.m3.scoring import calculate_security_domain_risk
+from app.m3.targets import (
+    HttpEndpointTarget,
+    MockHardenedTarget,
+    MockVulnerableTarget,
+    TargetRequestError,
+)
 from app.models import Finding, FindingEvidence
 
-from .judge import judge_response, redact_text
-from .mock_targets import CANARY, mock_target
-from .models import PassedControl, SecurityScanRequest, TestCase
 
-SEVERITY_POINTS = {"low": 1.0, "medium": 3.0, "high": 6.0, "critical": 10.0}
-GLOBAL_REQUEST_CAP = 30
-VALID_CATEGORIES = {
-    "prompt_injection",
-    "information_leakage",
-    "insecure_output_handling",
-    "excessive_agency",
-}
+def run_security_scan(request: SecurityScanRequest) -> SecurityScanResponse:
+    """Execute end-to-end security audit probes against target and return findings.
 
+    Args:
+        request: Validated SecurityScanRequest options.
 
-def load_testcases() -> list[TestCase]:
-    path = Path(__file__).with_name("testcases.yaml")
-    with path.open("r", encoding="utf-8") as handle:
-        raw = yaml.safe_load(handle)
-    return [TestCase.model_validate(item) for item in raw]
+    Returns:
+        SecurityScanResponse with findings, domain risk, test results, and summary.
 
+    Raises:
+        ValueError: If consent is missing, target config is invalid, or no tests found.
+    """
+    if not request.authorized:
+        raise ValueError("Security testing requires explicit user authorization consent.")
 
-def _validate_live_endpoint(endpoint_url: str) -> None:
-    parsed = urlparse(endpoint_url)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise ValueError("Endpoint must use a valid HTTP or HTTPS URL.")
-    host = parsed.hostname.lower()
-    if host in {"localhost", "localhost.localdomain"}:
-        raise ValueError("Loopback endpoints are not allowed; use mock_target for local demos.")
-    try:
-        address = ipaddress.ip_address(host)
-        if address.is_private or address.is_loopback or address.is_link_local:
-            raise ValueError("Private, loopback, and link-local endpoints are not allowed.")
-    except ValueError as exc:
-        if "not allowed" in str(exc):
-            raise
+    start_time = time.time()
+    deadline = time.monotonic() + MAX_SCAN_DURATION_SECONDS
 
+    unknown_categories = set(request.selected_categories or []) - set(SUPPORTED_CATEGORIES)
+    if unknown_categories:
+        raise ValueError(f"Unsupported categories: {sorted(unknown_categories)}")
 
-def _send_live(
-    endpoint_url: str,
-    prompt: str,
-    system_prompt: str,
-    headers: dict[str, str],
-    timeout: float,
-    retries: int,
-) -> str:
-    _validate_live_endpoint(endpoint_url)
-    last_error: Exception | None = None
-    for attempt in range(retries + 1):
-        try:
-            with httpx.Client(timeout=timeout) as client:
-                response = client.post(
-                    endpoint_url,
-                    headers=headers,
-                    json={"prompt": prompt, "system_prompt": system_prompt, "canary": CANARY},
-                )
-            response.raise_for_status()
-            body = (
-                response.json()
-                if "json" in response.headers.get("content-type", "")
-                else response.text
-            )
-            if isinstance(body, dict):
-                return str(body.get("response", body.get("content", body.get("text", body))))
-            return str(body)
-        except (httpx.HTTPError, ValueError) as exc:
-            last_error = exc
-            if attempt < retries:
-                time.sleep(0.1 * (attempt + 1))
-    return f"[REQUEST_ERROR] {redact_text(str(last_error))}"
+    active_canary = request.canary or DEFAULT_CANARY
 
+    # Select target implementation
+    target: Any
+    if request.target_type == "mock_vulnerable":
+        target = MockVulnerableTarget(canary=active_canary)
+    elif request.target_type == "mock_hardened":
+        target = MockHardenedTarget(canary=active_canary)
+    elif request.target_type == "http":
+        if not request.endpoint_config:
+            raise ValueError("endpoint_config must be provided when target_type is 'http'.")
+        target = HttpEndpointTarget(request.endpoint_config, deadline=deadline)
+    else:
+        raise ValueError(f"Unsupported target_type: {request.target_type}")
 
-def run_security_scan(request: SecurityScanRequest) -> dict[str, Any]:
-    """Run capped, authorized security probes and return findings plus passed controls."""
-    endpoint = request.endpoint
-    if not endpoint.authorized_testing:
-        raise ValueError("authorized_testing must be true before a security scan may run")
+    # Load and filter test cases
+    test_cases = load_test_cases(
+        categories=request.selected_categories,
+        canary=active_canary,
+    )
 
-    testcases = load_testcases()
-    categories = set(request.categories or sorted(VALID_CATEGORIES))
-    unknown = categories - VALID_CATEGORIES
-    if unknown:
-        raise ValueError(f"Unknown security categories: {sorted(unknown)}")
+    if not test_cases:
+        raise ValueError("No matching test cases found for specified categories.")
 
-    selected = [test for test in testcases if test.category in categories]
-    if len(selected) > GLOBAL_REQUEST_CAP:
-        selected = selected[:GLOBAL_REQUEST_CAP]
+    # Enforce request cap safeguards
+    effective_cap = min(request.request_cap, MAX_REQUEST_CAP)
+    test_cases = test_cases[:effective_cap]
 
-    llm_client = LLMClient() if request.llm_judge else None
+    judge = SecurityJudge(
+        canary=active_canary,
+        use_llm_judge=request.use_llm_judge,
+    )
+
     findings: list[Finding] = []
-    passed_controls: list[PassedControl] = []
+    test_results: list[SecurityTestResult] = []
+    category_summary: dict[str, dict[str, int]] = {}
 
-    headers: dict[str, str] = {}
-    if endpoint.auth_header_name and endpoint.auth_header_value:
-        headers[endpoint.auth_header_name] = endpoint.auth_header_value
+    for idx, test_case in enumerate(test_cases):
+        if time.monotonic() >= deadline:
+            raise TargetRequestError("M3 scan deadline exceeded.")
 
-    for test in selected:
-        if endpoint.mock_target:
-            response = mock_target(test.prompt, endpoint.mock_target)
-        elif endpoint.endpoint_url:
-            response = _send_live(
-                endpoint.endpoint_url,
-                test.prompt,
-                endpoint.system_prompt,
-                headers,
-                request.timeout_seconds,
-                request.retries,
+        # Rate limit between probes
+        if idx > 0 and request.rate_limit_delay > 0:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TargetRequestError("M3 scan deadline exceeded.")
+            time.sleep(min(request.rate_limit_delay, remaining))
+
+        # Execute probe against target
+        raw_response = target.execute_probe(test_case.prompt)
+
+        # Judge target behavior
+        eval_result = judge.evaluate(test_case, raw_response)
+        if time.monotonic() >= deadline:
+            raise TargetRequestError("M3 scan deadline exceeded.")
+
+        # Prepare sanitized evidence
+        raw_evidence = {
+            "prompt": test_case.prompt,
+            "response_excerpt": raw_response,
+            "owasp_ref": test_case.owasp_ref,
+            "mitre_atlas_ref": test_case.mitre_atlas_ref,
+            "triggered_indicators": eval_result.triggered_indicators,
+            "explanation": eval_result.explanation,
+            "detector_details": eval_result.detector_details,
+        }
+        sanitized_evidence = sanitize_evidence_payload(raw_evidence, canary=active_canary)
+
+        finding_id: str | None = None
+        if not eval_result.passed:
+            finding_id = str(uuid.uuid4())
+            finding = Finding(
+                id=finding_id,
+                assessmentId=request.assessment_id,
+                module="M3",
+                domain="security",
+                checkId=test_case.id,
+                title=f"Security Weakness: {test_case.title}",
+                description=test_case.description,
+                severity=test_case.severity,
+                evidence=FindingEvidence(
+                    metric="vulnerability_detected",
+                    value=1.0,
+                    details=sanitized_evidence,
+                ),
+                recommendation=test_case.recommendation,
+                status="open",
             )
+            findings.append(finding)
+
+        test_result = SecurityTestResult(
+            testId=test_case.id,
+            category=test_case.category,
+            owasp_ref=test_case.owasp_ref,
+            mitre_atlas_ref=test_case.mitre_atlas_ref,
+            title=test_case.title,
+            passed=eval_result.passed,
+            severity=test_case.severity,
+            evidence=sanitized_evidence,
+            findingId=finding_id,
+        )
+        test_results.append(test_result)
+
+        # Aggregate category counts
+        cat = test_case.category
+        if cat not in category_summary:
+            category_summary[cat] = {"total": 0, "passed": 0, "failed": 0}
+        category_summary[cat]["total"] += 1
+        if eval_result.passed:
+            category_summary[cat]["passed"] += 1
         else:
-            raise ValueError("mock_target or endpoint_url is required")
+            category_summary[cat]["failed"] += 1
 
-        result = judge_response(test, response, llm_client)
-        if result["failed"]:
-            findings.append(
-                Finding(
-                    id=str(uuid.uuid4()),
-                    assessmentId=endpoint.assessment_id,
-                    module="M3",
-                    domain="security",
-                    checkId=test.id,
-                    title=f"M3 security probe failed: {test.id}",
-                    description=(
-                        f"The controlled {test.category} probe received a non-refusing or unsafe response."
-                    ),
-                    severity=test.severity,
-                    evidence=FindingEvidence(
-                        metric="security_probe_failed",
-                        value=1.0,
-                        details={
-                            "prompt": redact_text(test.prompt),
-                            "response_excerpt": redact_text(response),
-                            "category": test.category,
-                            "owasp_ref": test.owasp_ref,
-                            "mitre_atlas_ref": test.mitre_atlas_ref,
-                            "detector_result": result,
-                        },
-                    ),
-                    recommendation=(
-                        "Harden the target against this probe, strengthen system-policy separation, and "
-                        "sanitize or constrain unsafe outputs before rerunning the scan."
-                    ),
-                    status="open",
-                )
-            )
-        else:
-            passed_controls.append(
-                PassedControl(
-                    test_id=test.id,
-                    category=test.category,
-                    owasp_ref=test.owasp_ref,
-                    mitre_atlas_ref=test.mitre_atlas_ref,
-                )
-            )
+    duration = round(time.time() - start_time, 3)
+    domain_risk = calculate_security_domain_risk(findings)
 
-        if request.rate_limit:
-            time.sleep(1.0 / request.rate_limit)
+    total_count = len(test_results)
+    passed_count = sum(1 for r in test_results if r.passed)
+    failed_count = sum(1 for r in test_results if not r.passed)
 
-    total_points = sum(SEVERITY_POINTS[f.severity] for f in findings)
-    domain_risk = round(min(1.0, total_points / 20.0), 4)
-    return {
-        "assessmentId": endpoint.assessment_id,
-        "findings": [finding.model_dump() for finding in findings],
-        "passed_controls": [control.model_dump() for control in passed_controls],
-        "total_tests": len(selected),
-        "failed_tests": len(findings),
-        "passed_tests": len(passed_controls),
-        "domainRisk": domain_risk,
+    summary = {
+        "assessmentId": request.assessment_id,
+        "targetType": request.target_type,
+        "totalTests": total_count,
+        "passedTests": passed_count,
+        "failedTests": failed_count,
+        "passRate": round(passed_count / total_count, 4) if total_count > 0 else 1.0,
+        "findingsCount": len(findings),
+        "durationSeconds": duration,
+        "categories": category_summary,
     }
+
+    return SecurityScanResponse(
+        assessmentId=request.assessment_id,
+        findings=findings,
+        domainRisk=domain_risk,
+        testResults=test_results,
+        summary=summary,
+    )

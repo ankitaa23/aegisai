@@ -1,1 +1,1 @@
-"""Module M3 security testing components."""
+"""Module M3 Security Assessment Engine."""
