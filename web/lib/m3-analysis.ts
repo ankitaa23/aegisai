@@ -21,7 +21,7 @@ export interface M3Assessment {
   llmConfig: unknown;
 }
 
-const storage = new LocalStorageProvider(path.join(process.cwd(), 'storage'));
+const storage = new LocalStorageProvider();
 const MAX_DATASET_BYTES = 100 * 1024 * 1024;
 const registeredLlmConfigSchema = z.object({
   endpointUrl: z.string().trim().min(1),

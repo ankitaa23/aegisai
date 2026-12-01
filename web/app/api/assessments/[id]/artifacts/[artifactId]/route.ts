@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { dbStore } from '@/lib/store';
 import { LocalStorageProvider } from '@/lib/storage';
 
-const storage = new LocalStorageProvider('./storage/uploads');
+const storage = new LocalStorageProvider();
 
 export async function DELETE(
   _request: NextRequest,

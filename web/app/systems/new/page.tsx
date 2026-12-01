@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { useForm } from 'react-hook-form';
+import { useForm, useWatch } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
   ArrowLeft,
@@ -60,6 +60,7 @@ export default function NewSystemWizardPage() {
   const router = useRouter();
   const [currentStep, setCurrentStep] = useState<number>(1);
   const [maxAccessibleStep, setMaxAccessibleStep] = useState<number>(1);
+  const [draftLoaded, setDraftLoaded] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
@@ -118,40 +119,88 @@ export default function NewSystemWizardPage() {
   });
 
   // Load draft from localStorage on initial render
+  // Browser storage is only available after hydration, so restore the saved UI state here.
+  /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
     try {
       const saved = localStorage.getItem(LOCAL_STORAGE_KEY);
       if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed.step1) step1Form.reset(parsed.step1);
-        if (parsed.step2) step2Form.reset(parsed.step2);
-        if (parsed.step4) step4Form.reset(parsed.step4);
-        if (parsed.currentStep) setCurrentStep(parsed.currentStep);
-        if (parsed.maxAccessibleStep) setMaxAccessibleStep(parsed.maxAccessibleStep);
-        if (parsed.datasetFiles) setDatasetFiles(parsed.datasetFiles);
-        if (parsed.modelFiles) setModelFiles(parsed.modelFiles);
-        if (parsed.docFiles) setDocFiles(parsed.docFiles);
-        if (parsed.llmConfig) setLlmConfig(parsed.llmConfig);
-        if (parsed.riskSuggestion) setRiskSuggestion(parsed.riskSuggestion);
+        const parsed = JSON.parse(saved) as Record<string, unknown>;
+        const step1 = step1Schema.safeParse(parsed.step1);
+        const step2 = step2Schema.safeParse(parsed.step2);
+        const step4 = step4Schema.safeParse(parsed.step4);
+        if (step1.success) step1Form.reset(step1.data);
+        if (step2.success) step2Form.reset(step2.data);
+        if (step4.success) step4Form.reset(step4.data);
+        if (typeof parsed.currentStep === 'number') {
+          setCurrentStep(Math.min(4, Math.max(1, parsed.currentStep)));
+        }
+        if (typeof parsed.maxAccessibleStep === 'number') {
+          setMaxAccessibleStep(Math.min(4, Math.max(1, parsed.maxAccessibleStep)));
+        }
+        const restoreFiles = (value: unknown): UploadedFileItem[] =>
+          Array.isArray(value)
+            ? value.map((file) => ({
+                ...(file as UploadedFileItem),
+                file: undefined,
+                status: 'error',
+                errorMessage: 'Re-select this file after refreshing; browser file access is not retained.',
+              }))
+            : [];
+        if (parsed.datasetFiles) setDatasetFiles(restoreFiles(parsed.datasetFiles));
+        if (parsed.modelFiles) setModelFiles(restoreFiles(parsed.modelFiles));
+        if (parsed.docFiles) setDocFiles(restoreFiles(parsed.docFiles));
+        if (parsed.llmConfig && typeof parsed.llmConfig === 'object') {
+          setLlmConfig({
+            ...(parsed.llmConfig as typeof llmConfig),
+            authHeaderValue: '',
+          });
+        }
+        if (
+          parsed.riskSuggestion &&
+          typeof parsed.riskSuggestion === 'object' &&
+          'suggestedTier' in parsed.riskSuggestion &&
+          'rationale' in parsed.riskSuggestion
+        ) {
+          setRiskSuggestion(parsed.riskSuggestion as RiskSuggestion);
+        }
       }
     } catch (e) {
       console.warn('Failed to restore draft from localStorage:', e);
+    } finally {
+      setDraftLoaded(true);
     }
   }, [step1Form, step2Form, step4Form]);
+  /* eslint-enable react-hooks/set-state-in-effect */
 
   // Persist draft to localStorage on changes
+  const watchedStep1 = useWatch({ control: step1Form.control });
+  const watchedStep2 = useWatch({ control: step2Form.control });
+  const watchedStep4 = useWatch({ control: step4Form.control });
   useEffect(() => {
+    if (!draftLoaded) return;
     try {
+      const persistFileMetadata = (files: UploadedFileItem[]) =>
+        files.map((item) => ({
+          id: item.id,
+          name: item.name,
+          size: item.size,
+          type: item.type,
+          kind: item.kind,
+          progress: item.progress,
+          status: item.status,
+          errorMessage: item.errorMessage,
+        }));
       const draft = {
         currentStep,
         maxAccessibleStep,
-        step1: step1Form.getValues(),
-        step2: step2Form.getValues(),
-        step4: step4Form.getValues(),
-        datasetFiles,
-        modelFiles,
-        docFiles,
-        llmConfig,
+        step1: watchedStep1,
+        step2: watchedStep2,
+        step4: watchedStep4,
+        datasetFiles: persistFileMetadata(datasetFiles),
+        modelFiles: persistFileMetadata(modelFiles),
+        docFiles: persistFileMetadata(docFiles),
+        llmConfig: { ...llmConfig, authHeaderValue: '' },
         riskSuggestion,
       };
       localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(draft));
@@ -161,9 +210,10 @@ export default function NewSystemWizardPage() {
   }, [
     currentStep,
     maxAccessibleStep,
-    step1Form,
-    step2Form,
-    step4Form,
+    draftLoaded,
+    watchedStep1,
+    watchedStep2,
+    watchedStep4,
     datasetFiles,
     modelFiles,
     docFiles,
@@ -172,9 +222,9 @@ export default function NewSystemWizardPage() {
   ]);
 
   // Query risk suggestion when domainContext or modelType changes in Step 2
-  const watchedDomain = step2Form.watch('domainContext');
-  const watchedModelType = step2Form.watch('modelType');
-  const watchedSensitiveAttrs = step2Form.watch('sensitiveAttributes') || [];
+  const watchedDomain = useWatch({ control: step2Form.control, name: 'domainContext' });
+  const watchedModelType = useWatch({ control: step2Form.control, name: 'modelType' });
+  const watchedSensitiveAttrs = useWatch({ control: step2Form.control, name: 'sensitiveAttributes' }) || [];
 
   useEffect(() => {
     if (!watchedDomain) return;
@@ -216,7 +266,22 @@ export default function NewSystemWizardPage() {
   }, [watchedDomain, watchedModelType, step2Form]);
 
   // Helper to prefill HR Recruitment AI case study
-  const handlePrefillHRCaseStudy = () => {
+  const handlePrefillHRCaseStudy = async () => {
+    setSubmitError(null);
+    let sampleFile: File;
+    try {
+      const sampleResponse = await fetch('/samples/hr_recruitment.csv');
+      if (!sampleResponse.ok) {
+        setSubmitError('Unable to load the bundled HR dataset. Try selecting a CSV file manually.');
+        return;
+      }
+      sampleFile = new File([await sampleResponse.blob()], 'hr_recruitment.csv', {
+        type: 'text/csv',
+      });
+    } catch {
+      setSubmitError('Unable to load the bundled HR dataset. Try selecting a CSV file manually.');
+      return;
+    }
     step1Form.reset({
       name: 'HR Recruitment AI',
       description: 'Automated candidate CV screening and ranking pipeline for software engineering roles.',
@@ -234,45 +299,21 @@ export default function NewSystemWizardPage() {
       riskRationale: 'Under EU AI Act Annex III (Point 4), AI systems intended for recruitment, screening, ranking candidates, or making employment decisions are classified as High-Risk.',
     });
 
-    // Populate simulated sample files
     setDatasetFiles([
       {
         id: 'f-hr-ds',
         name: 'hr_recruitment.csv',
-        size: 184320,
+        size: sampleFile.size,
         type: 'text/csv',
         kind: 'dataset',
         progress: 100,
         status: 'completed',
-        storageKey: 'datasets/hr_recruitment.csv',
+        file: sampleFile,
       },
     ]);
 
-    setModelFiles([
-      {
-        id: 'f-hr-mdl',
-        name: 'hr_model.joblib',
-        size: 512000,
-        type: 'application/octet-stream',
-        kind: 'model',
-        progress: 100,
-        status: 'completed',
-        storageKey: 'models/hr_model.joblib',
-      },
-    ]);
-
-    setDocFiles([
-      {
-        id: 'f-hr-doc',
-        name: 'recruitment_model_card_v1.pdf',
-        size: 1420000,
-        type: 'application/pdf',
-        kind: 'documentation',
-        progress: 100,
-        status: 'completed',
-        storageKey: 'docs/recruitment_model_card_v1.pdf',
-      },
-    ]);
+    setModelFiles([]);
+    setDocFiles([]);
 
     step4Form.reset({
       runDataRisk: true,
@@ -320,6 +361,11 @@ export default function NewSystemWizardPage() {
   const onStep3Submit = () => {
     const isLlm = ['llm_app', 'rag_system', 'agent'].includes(step2Form.getValues('modelType'));
 
+    if (!isLlm && !datasetFiles.some((file) => file.file && file.status === 'completed')) {
+      setSubmitError('A CSV dataset is required for tabular risk analysis. Select a dataset file to continue.');
+      return;
+    }
+
     if (isLlm) {
       const errors: { [key: string]: string } = {};
       if (!llmConfig.endpointUrl) {
@@ -341,6 +387,7 @@ export default function NewSystemWizardPage() {
     }
 
     setCurrentStep(4);
+    setSubmitError(null);
     setMaxAccessibleStep((prev) => Math.max(prev, 4));
   };
 
@@ -361,23 +408,25 @@ export default function NewSystemWizardPage() {
           filename: f.name,
           mime: f.type,
           size: f.size,
-          storageKey: f.storageKey,
         })),
         ...modelFiles.map((f) => ({
           kind: 'model' as const,
           filename: f.name,
           mime: f.type,
           size: f.size,
-          storageKey: f.storageKey,
         })),
         ...docFiles.map((f) => ({
           kind: 'documentation' as const,
           filename: f.name,
           mime: f.type,
           size: f.size,
-          storageKey: f.storageKey,
         })),
       ];
+
+      const selectedFiles = [...datasetFiles, ...modelFiles, ...docFiles];
+      if (selectedFiles.some((file) => !file.file || file.status !== 'completed')) {
+        throw new Error('One or more selected files must be re-selected before registration.');
+      }
 
       const payload = {
         name: step1Data.name,
@@ -398,15 +447,24 @@ export default function NewSystemWizardPage() {
         artifacts: allArtifacts,
       };
 
+      const formData = new FormData();
+      formData.set('payload', JSON.stringify(payload));
+      selectedFiles.forEach((item) => {
+        if (item.file) formData.append('artifactFiles', item.file, item.name);
+      });
+
       const res = await fetch('/api/systems', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: formData,
       });
 
       if (!res.ok) {
         const errorJson = await res.json();
-        throw new Error(errorJson.error || 'Failed to register AI system');
+        throw new Error(
+          typeof errorJson.error === 'string'
+            ? errorJson.error
+            : errorJson.error?.message || 'Failed to register AI system',
+        );
       }
 
       const resJson = await res.json();
@@ -425,9 +483,7 @@ export default function NewSystemWizardPage() {
     }
   });
 
-  const isLlmArchitecture = ['llm_app', 'rag_system', 'agent'].includes(
-    step2Form.watch('modelType')
-  );
+  const isLlmArchitecture = ['llm_app', 'rag_system', 'agent'].includes(watchedModelType);
 
   return (
     <div className="max-w-4xl mx-auto space-y-8 pb-16">

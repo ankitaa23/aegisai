@@ -14,7 +14,7 @@ import type { AssessmentStatus } from '@/lib/types/system';
 
 export const maxDuration = 60;
 
-const storage = new LocalStorageProvider(path.join(process.cwd(), 'storage'));
+const storage = new LocalStorageProvider();
 
 const findingSchema = z.object({
   id: z.uuid(),

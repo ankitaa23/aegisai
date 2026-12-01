@@ -1,10 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import * as path from 'path';
-
 import { prisma } from '../../../../lib/prisma';
 import { LocalStorageProvider } from '../../../../lib/storage';
 
-const storage = new LocalStorageProvider(path.join(process.cwd(), 'storage'));
+const storage = new LocalStorageProvider();
 
 export async function GET(_: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {

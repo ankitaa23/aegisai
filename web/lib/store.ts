@@ -1,3 +1,4 @@
+import * as path from 'path';
 import { AiSystem, Assessment, Artifact } from './types/system';
 import { DataRiskJob } from './types/data-risk';
 import { Finding } from './types/finding';
@@ -37,8 +38,8 @@ function initStore(): SystemStore {
     kind: 'dataset',
     filename: 'hr_recruitment.csv',
     mime: 'text/csv',
-    size: 184320,
-    storageKey: 'datasets/hr_recruitment.csv',
+    size: 96992,
+    storageKey: path.resolve(process.cwd(), '..', 'sample_data', 'hr_recruitment.csv'),
     uploadedAt: new Date(Date.now() - 86400000 * 3).toISOString(),
   };
 
@@ -48,19 +49,8 @@ function initStore(): SystemStore {
     kind: 'model',
     filename: 'hr_model.joblib',
     mime: 'application/octet-stream',
-    size: 512000,
-    storageKey: 'models/hr_model.joblib',
-    uploadedAt: new Date(Date.now() - 86400000 * 3).toISOString(),
-  };
-
-  const hrDocArtifact: Artifact = {
-    id: 'art-hr-doc-01',
-    assessmentId: hrAssessmentId,
-    kind: 'documentation',
-    filename: 'recruitment_model_card_v1.pdf',
-    mime: 'application/pdf',
-    size: 1420000,
-    storageKey: 'docs/recruitment_model_card_v1.pdf',
+    size: 747522,
+    storageKey: path.resolve(process.cwd(), '..', 'sample_data', 'hr_model.joblib'),
     uploadedAt: new Date(Date.now() - 86400000 * 3).toISOString(),
   };
 
@@ -73,7 +63,7 @@ function initStore(): SystemStore {
     runGovernance: true,
     createdAt: new Date(Date.now() - 86400000 * 3).toISOString(),
     updatedAt: new Date(Date.now() - 86400000 * 3).toISOString(),
-    artifacts: [hrDatasetArtifact, hrModelArtifact, hrDocArtifact],
+    artifacts: [hrDatasetArtifact, hrModelArtifact],
   };
 
   const hrSystem: AiSystem = {
@@ -92,14 +82,13 @@ function initStore(): SystemStore {
     createdAt: new Date(Date.now() - 86400000 * 5).toISOString(),
     updatedAt: new Date(Date.now() - 86400000 * 3).toISOString(),
     assessments: [hrAssessment],
-    artifacts: [hrDatasetArtifact, hrModelArtifact, hrDocArtifact],
+    artifacts: [hrDatasetArtifact, hrModelArtifact],
   };
 
   store.systems.set(hrSystem.id, hrSystem);
   store.assessments.set(hrAssessment.id, hrAssessment);
   store.artifacts.set(hrDatasetArtifact.id, hrDatasetArtifact);
   store.artifacts.set(hrModelArtifact.id, hrModelArtifact);
-  store.artifacts.set(hrDocArtifact.id, hrDocArtifact);
 
   // Add another system for realistic list view testing
   const customerBotId = 'sys-cs-assistant-02';
