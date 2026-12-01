@@ -18,6 +18,7 @@ import {
 import { AiSystem } from '@/lib/types/system';
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 import DataRiskPanel from '@/components/m2/DataRiskPanel';
+import SecurityExplainabilityPanel from '@/components/m3/SecurityExplainabilityPanel';
 
 function SystemDetailContent({ id }: { id: string }) {
   const [system, setSystem] = useState<AiSystem | null>(null);
@@ -26,7 +27,9 @@ function SystemDetailContent({ id }: { id: string }) {
   const [activeFindingTab, setActiveFindingTab] = useState<'all' | 'fairness' | 'security' | 'governance' | 'data'>('all');
   const [expandedFinding, setExpandedFinding] = useState<string | null>('F-014');
   const [reloadTrigger, setReloadTrigger] = useState(0);
-  const [activeModuleTab, setActiveModuleTab] = useState<'overview' | 'data-risk'>('overview');
+  const [activeModuleTab, setActiveModuleTab] = useState<
+    'overview' | 'data-risk' | 'security-explainability'
+  >('overview');
 
   const fetchSystem = useCallback(() => {
     setReloadTrigger((prev) => prev + 1);
@@ -223,10 +226,25 @@ function SystemDetailContent({ id }: { id: string }) {
         >
           Data &amp; Model Risk
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeModuleTab === 'security-explainability'}
+          onClick={() => setActiveModuleTab('security-explainability')}
+          className={`border-b-2 px-4 py-3 text-sm font-semibold transition ${
+            activeModuleTab === 'security-explainability'
+              ? 'border-[#5C1A2B] text-[#5C1A2B]'
+              : 'border-transparent text-stone-500 hover:text-stone-800'
+          }`}
+        >
+          Security &amp; Explainability
+        </button>
       </div>
 
       {activeModuleTab === 'data-risk' ? (
         <DataRiskPanel assessmentId={activeAssessment?.id} />
+      ) : activeModuleTab === 'security-explainability' ? (
+        <SecurityExplainabilityPanel assessmentId={activeAssessment?.id} />
       ) : (
         <>
       {/* 5 Stages Progress Bar with Solid Connected Lines */}

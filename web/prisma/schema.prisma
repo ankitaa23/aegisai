@@ -76,6 +76,8 @@ model Assessment {
   controls      Control[]
   scores        ScoreSnapshot[]
   analysisJobs  AnalysisJob[]
+  securityScans SecurityScan[]
+  explainabilityResult ExplainabilityResult?
 }
 
 model Artifact {
@@ -121,6 +123,58 @@ model AnalysisJob {
   updatedAt        DateTime         @updatedAt
 
   @@index([assessmentId, createdAt])
+}
+
+model SecurityScan {
+  id            String           @id @default(uuid())
+  assessmentId  String
+  assessment    Assessment       @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  status        AnalysisJobStatus @default(queued)
+  authorizedBy  String
+  authorizedAt  DateTime
+  targetType    String
+  error         String?
+  domainRisk    Float?
+  summary       Json?
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+  testResults   SecurityTestResult[]
+
+  @@index([assessmentId, createdAt])
+}
+
+model SecurityTestResult {
+  id            String       @id @default(uuid())
+  scanId        String
+  scan          SecurityScan @relation(fields: [scanId], references: [id], onDelete: Cascade)
+  testId        String
+  category      String
+  passed        Boolean
+  evidence      Json
+  owaspRef      String
+  mitreAtlasRef String
+  title         String
+  severity      String
+  findingId     String?
+  createdAt     DateTime     @default(now())
+
+  @@unique([scanId, testId])
+  @@index([scanId, category])
+}
+
+model ExplainabilityResult {
+  id                String     @id @default(uuid())
+  assessmentId      String     @unique
+  assessment        Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  domainRisk        Float
+  featureImportances Json
+  explainerType     String
+  stabilityScore    Float
+  summary           Json
+  localExplanation  Json?
+  localRowIndex     Int?
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
 }
 
 model Control {

@@ -10,10 +10,14 @@ export class MlServiceError extends Error {
   }
 }
 
-export async function fetchMlService<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+export async function fetchMlService<T>(
+  endpoint: string,
+  options: RequestInit = {},
+  timeoutMs = 10000,
+): Promise<T> {
   const url = `${ML_SERVICE_URL}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
   const controller = new AbortController();
-  const id = setTimeout(() => controller.abort(), 10000);
+  const id = setTimeout(() => controller.abort(), timeoutMs);
   const headers = new Headers(options.headers);
   const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
 
