@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { dbStore } from '@/lib/store';
-import { maskLlmConfig } from '@/lib/m1-validation';
+import { maskLlmConfig, updateAssessmentInputSchema } from '@/lib/m1-validation';
 import { validateStatusTransition } from '@/lib/assessment-status';
 
 export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -64,6 +64,16 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   try {
     const { id } = await params;
     const body = await request.json();
+    const parsedBody = updateAssessmentInputSchema
+      .omit({ id: true, aiSystemId: true })
+      .safeParse(body);
+    if (!parsedBody.success) {
+      return NextResponse.json(
+        { error: { message: 'Invalid assessment update', details: parsedBody.error.flatten().fieldErrors } },
+        { status: 400 }
+      );
+    }
+    const updateData = parsedBody.data;
 
     try {
       const existing = await prisma.assessment.findUnique({
@@ -72,16 +82,16 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       });
 
       if (existing) {
-        const nextStatus = body.status ?? existing.status;
+        const nextStatus = updateData.status ?? existing.status;
         const statusCheck = validateStatusTransition({
-          currentStatus: existing.status as any,
-          nextStatus: nextStatus as any,
+          currentStatus: existing.status,
+          nextStatus,
           scope: {
-            runDataRisk: body.runDataRisk ?? existing.runDataRisk,
-            runSecurity: body.runSecurity ?? existing.runSecurity,
-            runGovernance: body.runGovernance ?? existing.runGovernance,
+            runDataRisk: updateData.runDataRisk ?? existing.runDataRisk,
+            runSecurity: updateData.runSecurity ?? existing.runSecurity,
+            runGovernance: updateData.runGovernance ?? existing.runGovernance,
           },
-          artifacts: existing.artifacts as any,
+          artifacts: existing.artifacts,
         });
 
         if (!statusCheck.ok) {
@@ -93,7 +103,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
 
         const updated = await prisma.assessment.update({
           where: { id },
-          data: body,
+          data: updateData,
           include: { artifacts: true },
         });
 
@@ -110,7 +120,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
 
     const updated = {
       ...memAssessment,
-      ...body,
+      ...updateData,
       updatedAt: new Date().toISOString(),
     };
     dbStore.assessments.set(id, updated);
