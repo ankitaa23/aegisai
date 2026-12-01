@@ -57,7 +57,7 @@ uvicorn app.main:app --reload
 | Module | Description | Status |
 |--------|-------------|--------|
 | M1 | Intake & Registration | Completed ([Docs](docs/modules/M1_intake.md)) |
-| M2 | Data & Model Risk | Completed (Engine) |
-| M3 | Security & Explainability | In Progress (Security & Explainability Engines Completed) |
+| M2 | Data & Model Risk | Completed ([Docs](docs/modules/M2_data_model_risk.md)) |
+| M3 | Security & Explainability | Completed ([Docs](docs/modules/M3_security_explainability.md)) |
 | M4 | Governance Mapping | Skeleton |
 | M5 | Scoring/Dashboard/Reporting | Skeleton |

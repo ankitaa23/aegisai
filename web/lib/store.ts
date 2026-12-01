@@ -1,9 +1,16 @@
 import { AiSystem, Assessment, Artifact } from './types/system';
+import { DataRiskJob } from './types/data-risk';
+import { Finding } from './types/finding';
+import { ExplainabilityResult, SecurityScanResult } from './types/m3';
 
 interface SystemStore {
   systems: Map<string, AiSystem>;
   assessments: Map<string, Assessment>;
   artifacts: Map<string, Artifact>;
+  analysisJobs: Map<string, DataRiskJob>;
+  findings: Map<string, Finding>;
+  securityScans: Map<string, SecurityScanResult>;
+  explainabilityResults: Map<string, ExplainabilityResult>;
 }
 
 // Global in-memory singleton to persist between Next.js hot-reloads and API calls
@@ -14,6 +21,10 @@ function initStore(): SystemStore {
     systems: new Map(),
     assessments: new Map(),
     artifacts: new Map(),
+    analysisJobs: new Map(),
+    findings: new Map(),
+    securityScans: new Map(),
+    explainabilityResults: new Map(),
   };
 
   // Seed with "HR Recruitment AI" example system

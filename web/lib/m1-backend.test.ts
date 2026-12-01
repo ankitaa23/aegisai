@@ -5,6 +5,7 @@ import {
   createSystemInputSchema,
   maskLlmConfig,
   sanitizeFilename,
+  updateAssessmentInputSchema,
 } from './m1-validation';
 import { getSuggestedRiskTier } from './risk-tier';
 import { validateStatusTransition } from './assessment-status';
@@ -126,5 +127,13 @@ describe('Assessment validation', () => {
         runGovernance: true,
       }),
     ).toThrow();
+  });
+
+  it('does not apply create defaults to omitted fields in a status-only update', () => {
+    const update = updateAssessmentInputSchema
+      .omit({ id: true, aiSystemId: true })
+      .parse({ status: 'completed' });
+
+    expect(update).toEqual({ status: 'completed' });
   });
 });
