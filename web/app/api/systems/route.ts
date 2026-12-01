@@ -1,13 +1,18 @@
+import { randomUUID } from 'crypto';
+import * as path from 'path';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { dbStore } from '@/lib/store';
 import { AiSystem, Assessment, Artifact } from '@/lib/types/system';
 import { suggestRiskTier } from '@/lib/riskHelper';
+import { LocalStorageProvider } from '@/lib/storage';
 import {
+  artifactUploadSchema,
   artifactKindEnum,
   maskLlmConfig,
   modelTypeEnum,
   riskTierEnum,
+  sanitizeFilename,
 } from '@/lib/m1-validation';
 import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
@@ -51,6 +56,10 @@ const createSystemApiSchema = z.object({
     .optional(),
 });
 
+const storage = new LocalStorageProvider(
+  process.env.STORAGE_DIR || path.join(process.cwd(), 'storage'),
+);
+
 function sanitizeSystem<T extends { llmConfig?: unknown }>(system: T) {
   return {
     ...system,
@@ -68,32 +77,46 @@ export async function GET(request: NextRequest) {
     // Attempt Prisma first
     try {
       const dbSystems = await prisma.aiSystem.findMany({
+        include: {
+          assessments: {
+            include: { artifacts: true, findings: true, scores: true },
+            orderBy: { createdAt: 'desc' },
+          },
+        },
         orderBy: { createdAt: 'desc' },
       });
-      if (dbSystems && dbSystems.length > 0) {
-        let list = dbSystems;
-        if (search) {
-          list = list.filter(
-            (s) =>
-              s.name.toLowerCase().includes(search) ||
-              s.description?.toLowerCase().includes(search) ||
-              s.domainContext.toLowerCase().includes(search) ||
-              s.owner.toLowerCase().includes(search)
-          );
-        }
-        if (riskTier && riskTier !== 'all') {
-          list = list.filter((s) => s.riskTier === riskTier);
-        }
-        if (modelType && modelType !== 'all') {
-          list = list.filter((s) => s.modelType === modelType);
-        }
-        return NextResponse.json({ data: list.map(sanitizeSystem) });
+      let list = dbSystems;
+      if (search) {
+        list = list.filter(
+          (s) =>
+            s.name.toLowerCase().includes(search) ||
+            s.description?.toLowerCase().includes(search) ||
+            s.domainContext.toLowerCase().includes(search) ||
+            s.owner.toLowerCase().includes(search)
+        );
       }
+      if (riskTier && riskTier !== 'all') {
+        list = list.filter((s) => s.riskTier === riskTier);
+      }
+      if (modelType && modelType !== 'all') {
+        list = list.filter((s) => s.modelType === modelType);
+      }
+      return NextResponse.json({ data: list.map(sanitizeSystem) });
     } catch {
-      // Fallback to in-memory store
+      console.warn('PostgreSQL unavailable; using the in-memory demo store for systems.');
     }
 
-    let list = Array.from(dbStore.systems.values());
+    let list = Array.from(dbStore.systems.values()).map((system) => ({
+      ...system,
+      assessments: Array.from(dbStore.assessments.values())
+        .filter((assessment) => assessment.systemId === system.id)
+        .map((assessment) => ({
+          ...assessment,
+          findings: Array.from(dbStore.findings.values()).filter(
+            (finding) => finding.assessmentId === assessment.id,
+          ),
+        })),
+    }));
     if (search) {
       list = list.filter(
         (s) =>
@@ -124,8 +147,29 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const uploadedStorageKeys: string[] = [];
   try {
-    const body = await request.json();
+    const contentType = request.headers.get('content-type') || '';
+    let body: unknown;
+    let files: File[] = [];
+
+    if (contentType.includes('multipart/form-data')) {
+      const formData = await request.formData();
+      const payload = formData.get('payload');
+      if (typeof payload !== 'string') {
+        return NextResponse.json({ error: 'A JSON payload is required' }, { status: 400 });
+      }
+      body = JSON.parse(payload);
+      files = formData.getAll('artifactFiles').filter(
+        (file): file is File =>
+          typeof file !== 'string' &&
+          typeof file.name === 'string' &&
+          typeof file.arrayBuffer === 'function',
+      );
+    } else {
+      body = await request.json();
+    }
+
     const parsed = createSystemApiSchema.safeParse(body);
 
     if (!parsed.success) {
@@ -139,7 +183,66 @@ export async function POST(request: NextRequest) {
     }
 
     const data = parsed.data;
-    const systemId = `sys-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+    if (
+      ['tabular_classifier', 'tabular_regressor'].includes(data.modelType) &&
+      !data.artifacts?.some((artifact) => artifact.kind === 'dataset')
+    ) {
+      return NextResponse.json(
+        { error: 'A dataset CSV is required for tabular risk analysis.' },
+        { status: 400 },
+      );
+    }
+    if (files.length !== (data.artifacts?.length ?? 0)) {
+      return NextResponse.json(
+        { error: 'Upload the file bytes for every artifact; metadata-only uploads are not accepted.' },
+        { status: 400 },
+      );
+    }
+
+    const uploads: { file: File; kind: Artifact['kind']; mime: string; filename: string }[] = [];
+    for (const [index, rawFile] of files.entries()) {
+      const metadata = data.artifacts?.[index];
+      if (!metadata || metadata.filename !== rawFile.name || metadata.size !== rawFile.size) {
+        return NextResponse.json(
+          { error: 'Artifact metadata does not match the uploaded file.' },
+          { status: 400 },
+        );
+      }
+
+      const fileType = rawFile.type || metadata.mime || 'application/octet-stream';
+      const validatedFile = artifactUploadSchema.safeParse({
+        kind: metadata.kind,
+        file: { name: rawFile.name, size: rawFile.size, type: fileType },
+      });
+      if (!validatedFile.success) {
+        return NextResponse.json(
+          { error: validatedFile.error.issues.map((issue) => issue.message).join(' ') },
+          { status: 400 },
+        );
+      }
+
+      const filename = sanitizeFilename(rawFile.name);
+      uploads.push({ file: rawFile, kind: metadata.kind, mime: fileType, filename });
+    }
+
+    const artifacts: Artifact[] = [];
+    for (const upload of uploads) {
+      const { file, kind, mime, filename } = upload;
+      const storageKey = await storage.uploadFile(Buffer.from(await file.arrayBuffer()), filename);
+      uploadedStorageKeys.push(storageKey);
+      artifacts.push({
+        id: randomUUID(),
+        assessmentId: '',
+        kind,
+        filename,
+        mime,
+        size: file.size,
+        storageKey,
+        uploadedAt: new Date().toISOString(),
+      });
+    }
+
+    const systemId = randomUUID();
     const now = new Date().toISOString();
 
     const suggestion = suggestRiskTier(data.domainContext, data.modelType);
@@ -160,10 +263,14 @@ export async function POST(request: NextRequest) {
         }
       : undefined;
 
+    const assessmentId = randomUUID();
+    const assessmentStatus = artifacts.length > 0 || data.llmConfig ? 'intake_complete' : 'draft';
+
     // Attempt Prisma persistence
     try {
       const createdDbSystem = await prisma.aiSystem.create({
         data: {
+          id: systemId,
           name: data.name,
           description: data.description || '',
           purpose: data.purpose,
@@ -174,14 +281,36 @@ export async function POST(request: NextRequest) {
           riskTier,
           owner: data.owner,
           llmConfig,
+          ...(data.assessmentScope && {
+            assessments: {
+              create: {
+                id: assessmentId,
+                status: assessmentStatus,
+                runDataRisk: data.assessmentScope.runDataRisk,
+                runSecurity: data.assessmentScope.runSecurity,
+                runGovernance: data.assessmentScope.runGovernance,
+                artifacts: {
+                  create: artifacts.map((artifact) => ({
+                    id: artifact.id,
+                    kind: artifact.kind,
+                    filename: artifact.filename,
+                    mime: artifact.mime,
+                    size: artifact.size,
+                    storageKey: artifact.storageKey,
+                  })),
+                },
+              },
+            },
+          }),
         },
+        include: { assessments: { include: { artifacts: true } } },
       });
       return NextResponse.json(
         { data: sanitizeSystem(createdDbSystem) },
         { status: 201 }
       );
-    } catch {
-      // Fallback to in-memory store
+    } catch (error) {
+      console.warn('Prisma system creation unavailable; using the in-memory demo store.', error);
     }
 
     const newSystem: AiSystem = {
@@ -205,30 +334,15 @@ export async function POST(request: NextRequest) {
     };
 
     if (data.assessmentScope) {
-      const assessmentId = `asmt-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-      const assessmentArtifacts: Artifact[] = [];
-
-      if (data.artifacts && data.artifacts.length > 0) {
-        data.artifacts.forEach((art, index) => {
-          const artifactRecord: Artifact = {
-            id: `art-${Date.now()}-${index}`,
-            assessmentId,
-            kind: art.kind,
-            filename: art.filename,
-            mime: art.mime,
-            size: art.size,
-            storageKey: art.storageKey || `uploads/${art.filename}`,
-            uploadedAt: now,
-          };
-          dbStore.artifacts.set(artifactRecord.id, artifactRecord);
-          assessmentArtifacts.push(artifactRecord);
-        });
-      }
+      const assessmentArtifacts = artifacts.map((artifact) => ({
+        ...artifact,
+        assessmentId,
+      }));
 
       const initialAssessment: Assessment = {
         id: assessmentId,
         systemId,
-        status: assessmentArtifacts.length > 0 ? 'intake_complete' : 'draft',
+        status: assessmentStatus,
         runDataRisk: data.assessmentScope.runDataRisk,
         runSecurity: data.assessmentScope.runSecurity,
         runGovernance: data.assessmentScope.runGovernance,
@@ -240,6 +354,7 @@ export async function POST(request: NextRequest) {
       dbStore.assessments.set(assessmentId, initialAssessment);
       newSystem.assessments = [initialAssessment];
       newSystem.artifacts = assessmentArtifacts;
+      assessmentArtifacts.forEach((artifact) => dbStore.artifacts.set(artifact.id, artifact));
     }
 
     dbStore.systems.set(systemId, newSystem);
@@ -250,6 +365,7 @@ export async function POST(request: NextRequest) {
     );
   } catch (error) {
     console.error('Error creating AI system:', error);
+    await Promise.all(uploadedStorageKeys.map((storageKey) => storage.deleteFile(storageKey)));
     return NextResponse.json(
       { error: 'Internal server error creating AI system' },
       { status: 500 }

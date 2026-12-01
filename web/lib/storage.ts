@@ -11,8 +11,8 @@ export interface StorageProvider {
 export class LocalStorageProvider implements StorageProvider {
   private baseDir: string;
 
-  constructor(baseDir: string = './storage') {
-    this.baseDir = path.resolve(baseDir);
+  constructor(baseDir: string = process.env.STORAGE_DIR || './storage') {
+    this.baseDir = path.resolve(/*turbopackIgnore: true*/ baseDir);
     fs.mkdir(this.baseDir, { recursive: true }).catch(console.error);
   }
 

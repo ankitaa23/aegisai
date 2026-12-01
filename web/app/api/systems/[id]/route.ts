@@ -22,16 +22,18 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
           assessments: {
             include: {
               artifacts: true,
+              findings: true,
+              scores: true,
             },
+            orderBy: { createdAt: 'desc' },
           },
         },
       });
 
-      if (system) {
-        return NextResponse.json({ data: serializeSystem(system) });
-      }
+      if (system) return NextResponse.json({ data: serializeSystem(system) });
+      return NextResponse.json({ error: { message: 'System not found' } }, { status: 404 });
     } catch {
-      // Fallback to in-memory store
+      console.warn('PostgreSQL unavailable; checking the in-memory demo store.');
     }
 
     const memSystem = dbStore.systems.get(id);
@@ -39,7 +41,14 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
       return NextResponse.json({ error: { message: 'System not found' } }, { status: 404 });
     }
 
-    const assessments = Array.from(dbStore.assessments.values()).filter((a) => a.systemId === id);
+    const assessments = Array.from(dbStore.assessments.values())
+      .filter((a) => a.systemId === id)
+      .map((assessment) => ({
+        ...assessment,
+        findings: Array.from(dbStore.findings.values()).filter(
+          (finding) => finding.assessmentId === assessment.id,
+        ),
+      }));
     const artifacts = assessments.flatMap((a) => a.artifacts || []);
 
     return NextResponse.json({

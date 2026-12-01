@@ -3,6 +3,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { signOut, useSession } from 'next-auth/react';
 import {
   LayoutGrid,
   Plus,
@@ -14,6 +15,9 @@ import {
 
 export function Sidebar() {
   const pathname = usePathname();
+  const { data: session } = useSession();
+  const displayName = session?.user?.name || session?.user?.githubUsername || 'Signed-in user';
+  const avatar = displayName.slice(0, 1).toUpperCase();
 
   const navItems = [
     {
@@ -107,19 +111,23 @@ export function Sidebar() {
       </nav>
 
       {/* User Workspace Profile Footer */}
-      <Link
-        href="/login"
-        title="Switch user or view Sign-in page"
-        className="p-4 mx-3 mb-4 rounded-xl bg-black/15 border border-white/10 flex items-center gap-3 hover:bg-black/25 transition group cursor-pointer"
-      >
+      <div className="p-4 mx-3 mb-4 rounded-xl bg-black/15 border border-white/10 flex items-center gap-3">
         <div className="w-9 h-9 rounded-full bg-[#F7F2EB] text-[#380914] font-bold text-sm flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition">
-          G
+          {avatar}
         </div>
-        <div className="truncate">
-          <p className="text-sm font-semibold text-white truncate">Garima Sethi</p>
-          <p className="text-[11px] text-[#D8BCC3] truncate">Workspace owner</p>
+        <div className="truncate flex-1">
+          <p className="text-sm font-semibold text-white truncate">{displayName}</p>
+          <p className="text-[11px] text-[#D8BCC3] truncate">GitHub account</p>
         </div>
-      </Link>
+        <button
+          type="button"
+          onClick={() => signOut({ redirectTo: '/login' })}
+          className="text-[11px] text-[#E5CBD2] hover:text-white"
+          aria-label="Sign out"
+        >
+          Sign out
+        </button>
+      </div>
     </aside>
   );
 }

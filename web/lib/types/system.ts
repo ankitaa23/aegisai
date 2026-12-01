@@ -42,6 +42,8 @@ export interface Assessment {
   updatedAt: string;
   artifacts?: Artifact[];
   overallScore?: number;
+  findings?: import('./finding').Finding[];
+  scores?: { id: string; overall: number; domains: Record<string, number>; createdAt: string }[];
 }
 
 export interface AiSystem {

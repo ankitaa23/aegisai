@@ -196,3 +196,38 @@ model ScoreSnapshot {
   domains      Json
   createdAt    DateTime   @default(now())
 }
+
+model WorkspaceSettings {
+  id                        String   @id @default("default")
+  workspaceName             String   @default("AegisAI Workspace")
+  ownerEmail                String   @default("")
+  maxRiskScore              Int      @default(55)
+  disparateImpactThreshold  Float    @default(0.8)
+  autoBlockDeployment       Boolean  @default(true)
+  requireAuditorSignoff     Boolean  @default(true)
+  emailAlerts               Boolean  @default(true)
+  artifactRetentionDays     Int      @default(90)
+  updatedAt                 DateTime @updatedAt
+}
+
+model WorkspaceMember {
+  id             String   @id @default(uuid())
+  githubUsername String   @unique
+  name           String?
+  email          String?
+  role           String   @default("reviewer")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}
+
+model WorkspaceInvitation {
+  id             String   @id @default(uuid())
+  githubUsername String   @unique
+  role           String   @default("reviewer")
+  createdBy      String
+  createdAt      DateTime @default(now())
+  expiresAt      DateTime
+  acceptedAt     DateTime?
+
+  @@index([expiresAt])
+}

@@ -27,6 +27,15 @@ cp .env.example .env
 cp .env.example web/.env
 ```
 
+Before signing in, register a GitHub OAuth app with callback URL
+`http://localhost:3000/api/auth/callback/github`, then set `AUTH_GITHUB_ID`,
+`AUTH_GITHUB_SECRET`, `AUTH_SECRET`, and `AUTH_GITHUB_ALLOWED_USERS` in
+`web/.env`. The allowlist is a comma-separated list of GitHub usernames.
+Access is limited to allowlisted accounts and unexpired invitations. For a
+deployment behind a trusted reverse proxy, set `AUTH_TRUST_HOST=true`; only do
+so when the proxy controls the forwarded host headers. Do not deploy with the
+example OAuth values.
+
 ### 3. Web UI (Next.js)
 ```bash
 cd web
@@ -34,6 +43,12 @@ npm install
 npx prisma db push
 npm run dev
 ```
+
+`prisma db push` applies the complete Prisma schema, including workspace
+settings and reviewer invitations. For local UI work without PostgreSQL,
+the app has an in-memory demo fallback; its records are not durable across
+server restarts. Uploaded artifact bytes are stored under `STORAGE_DIR`
+(default `web/storage`).
 
 ### 4. ML Service (FastAPI)
 Open a new terminal and run:

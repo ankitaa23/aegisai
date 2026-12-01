@@ -11,7 +11,7 @@ export interface UploadedFileItem {
   progress: number;
   status: 'uploading' | 'completed' | 'error';
   errorMessage?: string;
-  storageKey?: string;
+  file?: File;
 }
 
 interface FileDropzoneProps {
@@ -60,22 +60,26 @@ export function FileDropzone({
     }
   };
 
-  const processFile = (file: File) => {
+  const processFiles = (selectedFiles: File[]) => {
     setErrorMsg(null);
-    const ext = file.name.substring(file.name.lastIndexOf('.')).toLowerCase();
+    let updatedFiles = [...files];
+    let validationError: string | null = null;
 
-    if (!acceptedExtensions.includes(ext)) {
-      setErrorMsg(`Invalid file type "${ext}". Supported: ${acceptedExtensions.join(', ')}`);
-      return;
-    }
+    for (const file of selectedFiles) {
+      const ext = file.name.substring(file.name.lastIndexOf('.')).toLowerCase();
+      if (!acceptedExtensions.includes(ext)) {
+        validationError = `Invalid file type "${ext}". Supported: ${acceptedExtensions.join(', ')}`;
+        continue;
+      }
+      if (file.size > maxSizeBytes) {
+        validationError = `File exceeds maximum size of ${formatSize(maxSizeBytes)}`;
+        continue;
+      }
+      if (maxFiles > 1 && updatedFiles.length >= maxFiles) {
+        validationError = `Maximum of ${maxFiles} file(s) allowed`;
+        break;
+      }
 
-    if (file.size > maxSizeBytes) {
-      setErrorMsg(`File exceeds maximum size of ${formatSize(maxSizeBytes)}`);
-      return;
-    }
-
-    if (files.length >= maxFiles && maxFiles === 1) {
-      // Replace single file
       const newFileItem: UploadedFileItem = {
         id: `f-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
         name: file.name,
@@ -84,29 +88,13 @@ export function FileDropzone({
         kind,
         progress: 100,
         status: 'completed',
-        storageKey: `uploads/${file.name}`,
+        file,
       };
-      onFilesChange([newFileItem]);
-      return;
+      updatedFiles = maxFiles === 1 ? [newFileItem] : [...updatedFiles, newFileItem];
     }
 
-    if (files.length >= maxFiles) {
-      setErrorMsg(`Maximum of ${maxFiles} file(s) allowed`);
-      return;
-    }
-
-    const newFileItem: UploadedFileItem = {
-      id: `f-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-      name: file.name,
-      size: file.size,
-      type: file.type || ext,
-      kind,
-      progress: 100,
-      status: 'completed',
-      storageKey: `uploads/${file.name}`,
-    };
-
-    onFilesChange([...files, newFileItem]);
+    onFilesChange(updatedFiles);
+    setErrorMsg(validationError);
   };
 
   const handleDragOver = (e: React.DragEvent) => {
@@ -127,13 +115,13 @@ export function FileDropzone({
     setIsDragging(false);
 
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      Array.from(e.dataTransfer.files).forEach(processFile);
+      processFiles(Array.from(e.dataTransfer.files));
     }
   };
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
-      Array.from(e.target.files).forEach(processFile);
+      processFiles(Array.from(e.target.files));
       // Reset input value to allow re-upload of same file name
       e.target.value = '';
     }
@@ -240,7 +228,12 @@ export function FileDropzone({
                 {file.status === 'completed' && (
                   <span className="flex items-center text-xs text-emerald-700 font-medium gap-1 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                    Ready
+                    Selected for upload
+                  </span>
+                )}
+                {file.status === 'error' && (
+                  <span role="alert" className="text-xs text-rose-700">
+                    {file.errorMessage || 'Select this file again to upload it'}
                   </span>
                 )}
                 <button
