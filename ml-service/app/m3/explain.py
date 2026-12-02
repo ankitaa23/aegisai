@@ -492,8 +492,6 @@ def explain_global(request: GlobalExplanationRequest) -> GlobalExplanationRespon
     # 2. Load model
     try:
         model = load_model_from_request(request)
-    except PermissionError:
-        raise
     except Exception as exc:
         raise ValueError(f"Failed to load model: {exc}") from exc
 
