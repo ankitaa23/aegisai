@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { dbStore } from '@/lib/store';
 import { GET, POST } from './route';
 
 const mocks = vi.hoisted(() => ({
   scheduled: [] as Array<() => Promise<void>>,
+  auth: vi.fn(),
   fetchMlService: vi.fn(),
   assessmentFindUnique: vi.fn(),
+  assessmentFindFirst: vi.fn(),
   securityScanCreate: vi.fn(),
   securityScanUpdate: vi.fn(),
   securityScanFindFirst: vi.fn(),
@@ -15,6 +18,8 @@ const mocks = vi.hoisted(() => ({
   findingFindMany: vi.fn(),
   transaction: vi.fn(),
 }));
+
+vi.mock('@/auth', () => ({ auth: mocks.auth }));
 
 vi.mock('next/server', async (importOriginal) => {
   const actual = await importOriginal<typeof import('next/server')>();
@@ -31,7 +36,10 @@ vi.mock('@/lib/mlClient', async (importOriginal) => {
 
 vi.mock('@/lib/prisma', () => ({
   prisma: {
-    assessment: { findUnique: mocks.assessmentFindUnique },
+    assessment: {
+      findUnique: mocks.assessmentFindUnique,
+      findFirst: mocks.assessmentFindFirst,
+    },
     securityScan: {
       create: mocks.securityScanCreate,
       update: mocks.securityScanUpdate,
@@ -115,6 +123,7 @@ function setupAssessment() {
       },
     },
   });
+  mocks.assessmentFindFirst.mockResolvedValue({ id: assessmentId });
   mocks.securityScanCreate.mockResolvedValue({});
   mocks.securityScanUpdate.mockResolvedValue({});
   mocks.securityScanFindFirst.mockResolvedValue(null);
@@ -136,6 +145,7 @@ function request(body: unknown) {
 describe('POST /api/assessments/[id]/run/security', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.auth.mockResolvedValue({ user: { id: 'user-a' } });
     vi.stubEnv('M3_SERVICE_TOKEN', 'test-m3-service-token');
     mocks.scheduled.length = 0;
     setupAssessment();
@@ -150,6 +160,27 @@ describe('POST /api/assessments/[id]/run/security', () => {
     expect(response.status).toBe(400);
     expect(mocks.securityScanCreate).not.toHaveBeenCalled();
     expect(mocks.fetchMlService).not.toHaveBeenCalled();
+  });
+
+  it('rejects unauthenticated and cross-user requests before scheduling or mutating a scan', async () => {
+    const scanRequest = request({ authorized: true, authorizedBy: 'Audit Owner', useMockTarget: true });
+
+    mocks.auth.mockResolvedValueOnce(null);
+    const unauthenticated = await POST(
+      scanRequest,
+      { params: Promise.resolve({ id: assessmentId }) },
+    );
+    expect(unauthenticated.status).toBe(401);
+
+    mocks.assessmentFindFirst.mockResolvedValueOnce(null);
+    const crossUser = await POST(
+      scanRequest,
+      { params: Promise.resolve({ id: assessmentId }) },
+    );
+    expect(crossUser.status).toBe(404);
+    expect(mocks.fetchMlService).not.toHaveBeenCalled();
+    expect(mocks.securityScanCreate).not.toHaveBeenCalled();
+    expect(mocks.securityScanUpdate).not.toHaveBeenCalled();
   });
 
   it('queues the built-in scan, stores consent and persists redacted findings and test results', async () => {
@@ -242,6 +273,7 @@ describe('POST /api/assessments/[id]/run/security', () => {
 describe('GET /api/assessments/[id]/run/security', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.auth.mockResolvedValue({ user: { id: 'user-a' } });
     vi.stubEnv('M3_SERVICE_TOKEN', 'test-m3-service-token');
     mocks.scheduled.length = 0;
     setupAssessment();
@@ -257,5 +289,58 @@ describe('GET /api/assessments/[id]/run/security', () => {
     expect(await response.json()).toEqual({
       data: { scan: null, registeredTargetAvailable: true },
     });
+  });
+
+  it('rejects unauthenticated and cross-user result reads', async () => {
+    const getRequest = () =>
+      new NextRequest(`http://localhost/api/assessments/${assessmentId}/run/security`);
+
+    mocks.auth.mockResolvedValueOnce(null);
+    const unauthenticated = await GET(
+      getRequest(),
+      { params: Promise.resolve({ id: assessmentId }) },
+    );
+    expect(unauthenticated.status).toBe(401);
+
+    mocks.assessmentFindFirst.mockResolvedValueOnce(null);
+    const crossUser = await GET(
+      getRequest(),
+      { params: Promise.resolve({ id: assessmentId }) },
+    );
+    expect(crossUser.status).toBe(404);
+    expect(mocks.securityScanFindFirst).not.toHaveBeenCalled();
+    expect(mocks.findingFindMany).not.toHaveBeenCalled();
+  });
+
+  it('does not return an in-memory scan for a different assessment', async () => {
+    const foreignScanId = 'foreign-scan-for-another-assessment';
+    mocks.securityScanFindFirst.mockRejectedValueOnce(new Error('Database unavailable'));
+    dbStore.securityScans.set(foreignScanId, {
+      id: foreignScanId,
+      assessmentId: 'assessment-owned-by-user-b',
+      status: 'completed',
+      authorizedBy: 'Audit Owner',
+      authorizedAt: new Date().toISOString(),
+      targetType: 'mock_vulnerable',
+      error: null,
+      domainRisk: null,
+      summary: null,
+      testResults: [],
+      findings: [],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    try {
+      const response = await GET(
+        new NextRequest(`http://localhost/api/assessments/${assessmentId}/run/security?scanId=${foreignScanId}`),
+        { params: Promise.resolve({ id: assessmentId }) },
+      );
+
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: { message: 'Assessment not found' } });
+    } finally {
+      dbStore.securityScans.delete(foreignScanId);
+    }
   });
 });

@@ -1,12 +1,20 @@
-import { connection, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { dbStore } from '@/lib/store';
+import {
+  getAuthenticatedUser,
+  isMemoryAssessmentOwned,
+  ownedAssessmentWhere,
+  unauthorizedResponse,
+} from '@/lib/authz';
 
 export async function GET() {
-  await connection();
+  const user = await getAuthenticatedUser();
+  if (!user) return unauthorizedResponse();
+
   try {
     const assessments = await prisma.assessment.findMany({
-      where: { status: 'completed' },
+      where: { ...ownedAssessmentWhere(user.id), status: 'completed' },
       include: {
         aiSystem: { select: { name: true, domainContext: true } },
         findings: true,
@@ -27,33 +35,31 @@ export async function GET() {
         generatedAt: assessment.updatedAt,
       })),
     });
-  } catch (databaseError) {
-    console.warn('Unable to load reports from PostgreSQL; checking the local demo store.', databaseError);
+  } catch (error) {
+    console.warn('Unable to load reports from PostgreSQL; checking owned local records.', error);
   }
 
-  try {
-    const data = Array.from(dbStore.assessments.values())
-      .filter((assessment) => assessment.status === 'completed')
-      .map((assessment) => {
-        const system = dbStore.systems.get(assessment.systemId);
-        const findings = Array.from(dbStore.findings.values()).filter(
+  const data = Array.from(dbStore.assessments.values())
+    .filter(
+      (assessment) =>
+        assessment.status === 'completed' && isMemoryAssessmentOwned(user.id, assessment.id),
+    )
+    .map((assessment) => {
+      const system = dbStore.systems.get(assessment.systemId);
+      return {
+        id: assessment.id,
+        systemId: assessment.systemId,
+        systemName: system?.name ?? 'Unknown system',
+        domain: system?.domainContext ?? 'Unknown domain',
+        status: assessment.status,
+        riskScore: assessment.overallScore ?? null,
+        findingCount: Array.from(dbStore.findings.values()).filter(
           (finding) => finding.assessmentId === assessment.id,
-        );
-        return {
-          id: assessment.id,
-          systemId: assessment.systemId,
-          systemName: system?.name ?? 'Unknown system',
-          domain: system?.domainContext ?? 'Unknown domain',
-          status: assessment.status,
-          riskScore: assessment.overallScore ?? null,
-          findingCount: findings.length,
-          generatedAt: assessment.updatedAt,
-        };
-      })
-      .sort((a, b) => b.generatedAt.localeCompare(a.generatedAt));
-    return NextResponse.json({ data });
-  } catch (error) {
-    console.error('Unable to load reports.', error);
-    return NextResponse.json({ error: { message: 'Unable to load audit reports.' } }, { status: 500 });
-  }
+        ).length,
+        generatedAt: assessment.updatedAt,
+      };
+    })
+    .sort((a, b) => b.generatedAt.localeCompare(a.generatedAt));
+
+  return NextResponse.json({ data });
 }

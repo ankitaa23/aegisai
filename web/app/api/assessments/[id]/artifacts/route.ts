@@ -4,16 +4,30 @@ import { dbStore } from '@/lib/store';
 import { Artifact } from '@/lib/types/system';
 import { LocalStorageProvider } from '@/lib/storage';
 import { artifactUploadSchema, sanitizeFilename } from '@/lib/m1-validation';
+import {
+  getAuthenticatedUser,
+  isMemoryAssessmentOwned,
+  ownedAssessmentAccess,
+  unauthorizedResponse,
+} from '@/lib/authz';
 
 const storage = new LocalStorageProvider();
 
 export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const user = await getAuthenticatedUser();
+  if (!user) return unauthorizedResponse();
+
   try {
     const { id } = await params;
+    const accessError = await ownedAssessmentAccess(user.id, id);
+    if (accessError) return accessError;
 
     try {
       const artifacts = await prisma.artifact.findMany({
-        where: { assessmentId: id },
+        where: {
+          assessmentId: id,
+          assessment: { is: { aiSystem: { is: { createdByUserId: user.id } } } },
+        },
         orderBy: { uploadedAt: 'desc' },
       });
       if (artifacts && artifacts.length > 0) {
@@ -24,7 +38,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
     }
 
     const assessment = dbStore.assessments.get(id);
-    if (!assessment) {
+    if (!assessment || !isMemoryAssessmentOwned(user.id, id)) {
       return NextResponse.json({ error: 'Assessment not found' }, { status: 404 });
     }
 
@@ -42,8 +56,14 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
 }
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const user = await getAuthenticatedUser();
+  if (!user) return unauthorizedResponse();
+
   try {
     const { id: assessmentId } = await params;
+    const accessError = await ownedAssessmentAccess(user.id, assessmentId);
+    if (accessError) return accessError;
+
     const contentType = request.headers.get('content-type') || '';
 
     if (!contentType.includes('multipart/form-data')) {
@@ -95,7 +115,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
 
     const memAssessment = dbStore.assessments.get(assessmentId);
-    if (!databaseAssessment && (!databaseUnavailable || !memAssessment)) {
+    if (!databaseAssessment && (!databaseUnavailable || !memAssessment || !isMemoryAssessmentOwned(user.id, assessmentId))) {
       return NextResponse.json({ error: { message: 'Assessment not found' } }, { status: 404 });
     }
 

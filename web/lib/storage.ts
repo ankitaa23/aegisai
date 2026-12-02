@@ -8,10 +8,14 @@ export interface StorageProvider {
   deleteFile(fileUrl: string): Promise<void>;
 }
 
+export function getStorageRoot() {
+  return path.resolve(/*turbopackIgnore: true*/ process.env.STORAGE_DIR || './storage');
+}
+
 export class LocalStorageProvider implements StorageProvider {
   private baseDir: string;
 
-  constructor(baseDir: string = process.env.STORAGE_DIR || './storage') {
+  constructor(baseDir: string = getStorageRoot()) {
     this.baseDir = path.resolve(/*turbopackIgnore: true*/ baseDir);
     fs.mkdir(this.baseDir, { recursive: true }).catch(console.error);
   }

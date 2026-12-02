@@ -10,6 +10,13 @@ vi.mock('next/navigation', () => ({
   }),
 }));
 
+vi.mock('next-auth/react', () => ({
+  useSession: () => ({
+    data: { user: { id: 'user-a' } },
+    status: 'authenticated',
+  }),
+}));
+
 describe('NewSystemWizardPage Component', () => {
   beforeEach(() => {
     localStorage.clear();
@@ -66,7 +73,8 @@ describe('NewSystemWizardPage Component', () => {
   });
 
   it('restores the saved wizard step after refresh', async () => {
-    localStorage.setItem('aegis_wizard_intake_draft_v1', JSON.stringify({
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: { suggestedTier: 'high', rationale: 'Risk tier' } })));
+    localStorage.setItem('aegis_wizard_intake_draft_v1:user-a', JSON.stringify({
       currentStep: 2,
       maxAccessibleStep: 3,
       step2: {

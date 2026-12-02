@@ -46,6 +46,8 @@ enum AnalysisJobStatus {
 
 model AiSystem {
   id                 String       @id @default(uuid())
+  createdByUserId    String?
+  createdBy          User?        @relation(fields: [createdByUserId], references: [id], onDelete: Restrict)
   name               String
   description        String?
   purpose            String
@@ -59,6 +61,55 @@ model AiSystem {
   createdAt          DateTime     @default(now())
   updatedAt          DateTime     @updatedAt
   assessments       Assessment[]
+
+  @@index([createdByUserId])
+}
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String?   @unique
+  emailVerified DateTime?
+  image         String?
+  accounts      Account[]
+  sessions      Session[]
+  systems       AiSystem[]
+  settings      UserSettings?
+}
+
+model Account {
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+  user              User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([provider, providerAccountId])
+  @@index([userId])
+}
+
+model Session {
+  sessionToken String   @id
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
 }
 
 model Assessment {
@@ -195,6 +246,19 @@ model ScoreSnapshot {
   overall      Float
   domains      Json
   createdAt    DateTime   @default(now())
+}
+
+model UserSettings {
+  id                       String   @id @default(cuid())
+  userId                   String   @unique
+  user                     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  maxRiskScore             Int      @default(55)
+  disparateImpactThreshold Float    @default(0.8)
+  autoBlockDeployment      Boolean  @default(true)
+  requireAuditorSignoff    Boolean  @default(true)
+  emailAlerts              Boolean  @default(true)
+  artifactRetentionDays    Int      @default(90)
+  updatedAt                DateTime @updatedAt
 }
 
 model WorkspaceSettings {

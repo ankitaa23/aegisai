@@ -16,6 +16,11 @@ import {
 } from '@/lib/m1-validation';
 import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
+import {
+  getAuthenticatedUser,
+  ownedSystemWhere,
+  unauthorizedResponse,
+} from '@/lib/authz';
 
 const createSystemApiSchema = z.object({
   name: z.string().min(3).max(100),
@@ -54,20 +59,27 @@ const createSystemApiSchema = z.object({
       })
     )
     .optional(),
-});
+}).strict();
 
 const storage = new LocalStorageProvider(
   process.env.STORAGE_DIR || path.join(process.cwd(), 'storage'),
 );
 
-function sanitizeSystem<T extends { llmConfig?: unknown }>(system: T) {
+function sanitizeSystem<
+  T extends { llmConfig?: unknown; createdByUserId?: string | null },
+>(system: T) {
+  const { createdByUserId: _createdByUserId, ...publicSystem } = system;
+  void _createdByUserId;
   return {
-    ...system,
+    ...publicSystem,
     llmConfig: system.llmConfig ? maskLlmConfig(system.llmConfig) : undefined,
   };
 }
 
 export async function GET(request: NextRequest) {
+  const user = await getAuthenticatedUser();
+  if (!user) return unauthorizedResponse();
+
   try {
     const { searchParams } = new URL(request.url);
     const search = searchParams.get('search')?.toLowerCase().trim() || '';
@@ -77,6 +89,7 @@ export async function GET(request: NextRequest) {
     // Attempt Prisma first
     try {
       const dbSystems = await prisma.aiSystem.findMany({
+        where: ownedSystemWhere(user.id),
         include: {
           assessments: {
             include: { artifacts: true, findings: true, scores: true },
@@ -106,7 +119,9 @@ export async function GET(request: NextRequest) {
       console.warn('PostgreSQL unavailable; using the in-memory demo store for systems.');
     }
 
-    let list = Array.from(dbStore.systems.values()).map((system) => ({
+    let list = Array.from(dbStore.systems.values())
+      .filter((system) => system.createdByUserId === user.id)
+      .map((system) => ({
       ...system,
       assessments: Array.from(dbStore.assessments.values())
         .filter((assessment) => assessment.systemId === system.id)
@@ -116,7 +131,7 @@ export async function GET(request: NextRequest) {
             (finding) => finding.assessmentId === assessment.id,
           ),
         })),
-    }));
+      }));
     if (search) {
       list = list.filter(
         (s) =>
@@ -147,6 +162,9 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const user = await getAuthenticatedUser();
+  if (!user) return unauthorizedResponse();
+
   const uploadedStorageKeys: string[] = [];
   try {
     const contentType = request.headers.get('content-type') || '';
@@ -159,7 +177,11 @@ export async function POST(request: NextRequest) {
       if (typeof payload !== 'string') {
         return NextResponse.json({ error: 'A JSON payload is required' }, { status: 400 });
       }
-      body = JSON.parse(payload);
+      try {
+        body = JSON.parse(payload);
+      } catch {
+        return NextResponse.json({ error: 'The JSON payload is invalid' }, { status: 400 });
+      }
       files = formData.getAll('artifactFiles').filter(
         (file): file is File =>
           typeof file !== 'string' &&
@@ -167,7 +189,11 @@ export async function POST(request: NextRequest) {
           typeof file.arrayBuffer === 'function',
       );
     } else {
-      body = await request.json();
+      try {
+        body = await request.json();
+      } catch {
+        return NextResponse.json({ error: 'The JSON payload is invalid' }, { status: 400 });
+      }
     }
 
     const parsed = createSystemApiSchema.safeParse(body);
@@ -271,6 +297,7 @@ export async function POST(request: NextRequest) {
       const createdDbSystem = await prisma.aiSystem.create({
         data: {
           id: systemId,
+          createdByUserId: user.id,
           name: data.name,
           description: data.description || '',
           purpose: data.purpose,
@@ -315,6 +342,7 @@ export async function POST(request: NextRequest) {
 
     const newSystem: AiSystem = {
       id: systemId,
+      createdByUserId: user.id,
       name: data.name,
       description: data.description,
       purpose: data.purpose,

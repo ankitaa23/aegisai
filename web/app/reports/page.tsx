@@ -21,20 +21,21 @@ export default function ReportsPage() {
   const [filter, setFilter] = useState<'all' | 'high' | 'low'>('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
     fetch('/api/reports')
       .then(async (response) => {
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error?.message || 'Unable to load reports.');
-        return result.data as ReportItem[];
+        if (!response.ok) throw new Error('Unable to load your reports.');
+        return (await response.json()) as { data: ReportItem[] };
       })
-      .then((data) => {
+      .then(({ data }) => {
         if (active) setReports(data);
       })
-      .catch((cause: unknown) => {
-        if (active) setError(cause instanceof Error ? cause.message : 'Unable to load reports.');
+      .catch((loadError: unknown) => {
+        if (active) setError(loadError instanceof Error ? loadError.message : 'Unable to load your reports.');
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -45,79 +46,174 @@ export default function ReportsPage() {
   }, []);
 
   const filteredReports = useMemo(() => reports.filter((report) => {
-    const query = search.trim().toLowerCase();
-    const matchesSearch = !query ||
-      report.systemName.toLowerCase().includes(query) ||
-      report.domain.toLowerCase().includes(query);
+    const matchesSearch = `${report.systemName} ${report.domain}`.toLowerCase().includes(search.toLowerCase());
     if (!matchesSearch) return false;
     if (filter === 'high') return report.riskScore !== null && report.riskScore >= 60;
     if (filter === 'low') return report.riskScore === null || report.riskScore < 60;
     return true;
   }), [filter, reports, search]);
 
+  const downloadReport = async (report: ReportItem, format: 'json' | 'pdf') => {
+    setDownloadError(null);
+    setDownloading(`${report.id}:${format}`);
+    try {
+      const response = await fetch(`/api/reports/${encodeURIComponent(report.id)}?format=${format}`);
+      if (!response.ok) {
+        const body = await response.json().catch(() => null) as { error?: { message?: string } } | null;
+        throw new Error(body?.error?.message ?? 'Unable to export this report.');
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `${report.systemName.replace(/[^a-zA-Z0-9_-]+/g, '_')}_audit_report.${format}`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+    } catch (downloadFailure: unknown) {
+      setDownloadError(downloadFailure instanceof Error ? downloadFailure.message : 'Unable to export this report.');
+    } finally {
+      setDownloading(null);
+    }
+  };
+
   return (
-    <div className="mx-auto max-w-[1360px] space-y-8 pb-16">
-      <header className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
-        <div>
-          <h1 className="font-serif text-3xl font-bold text-[#2A0913] md:text-4xl">Audit Reports</h1>
-          <p className="mt-1 text-sm text-[#6B5A5F]">Download reports generated from completed assessments.</p>
-        </div>
-        <div className="flex gap-3">
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#8C7B80]" />
-            <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search reports" className="rounded-xl border border-[#E8DFD5] bg-white py-2 pl-9 pr-3 text-sm" />
-          </div>
-          <select value={filter} onChange={(event) => setFilter(event.target.value as typeof filter)} className="rounded-xl border border-[#E8DFD5] bg-white px-3 text-sm">
-            <option value="all">All scores</option>
-            <option value="high">High risk (60+)</option>
-            <option value="low">Below 60 / unscored</option>
-          </select>
-        </div>
+    <div className="space-y-8 max-w-[1360px] mx-auto pb-16">
+      <header>
+        <h1 className="font-serif text-3xl md:text-4xl font-bold tracking-tight text-[#2A0913]">
+          Audit Reports
+        </h1>
+        <p className="text-[#6B5A5F] text-sm mt-1">
+          Completed assessments for systems you own. Export reports as JSON or PDF.
+        </p>
       </header>
 
-      {error && <div role="alert" className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800"><AlertTriangle className="h-5 w-5" />{error}</div>}
-
-      {loading ? (
-        <div className="rounded-2xl border border-[#E8DFD5] bg-white p-12 text-center text-sm text-[#6B5A5F]">Loading completed reports…</div>
-      ) : filteredReports.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-[#D5C7B8] bg-white p-12 text-center">
-          <FileText className="mx-auto h-8 w-8 text-[#8C7B80]" />
-          <h2 className="mt-3 font-serif text-xl font-bold text-[#2A0913]">{reports.length ? 'No matching reports' : 'No completed reports yet'}</h2>
-          <p className="mt-2 text-sm text-[#6B5A5F]">
-            {reports.length ? 'Change the search or score filter.' : 'Run and complete an assessment to generate downloadable JSON and PDF reports.'}
-          </p>
-          {!reports.length && <Link href="/systems" className="mt-4 inline-flex text-sm font-semibold text-[#4A101D]">View systems</Link>}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
+        <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5]">
+          <p className="text-xs font-medium text-[#6B5A5F]">Your reports</p>
+          <p className="text-3xl font-serif font-bold text-[#2A0913] mt-2">{loading ? '—' : reports.length}</p>
         </div>
-      ) : (
-        <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-          {filteredReports.map((report) => (
-            <article key={report.id} className="space-y-4 rounded-2xl border border-[#E8DFD5] bg-white p-6 shadow-xs">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-wide text-[#8C7B80]">Completed assessment</p>
-                  <h2 className="mt-1 font-serif text-xl font-bold text-[#2A0913]">{report.systemName}</h2>
-                  <p className="mt-1 text-xs text-[#6B5A5F]">{report.domain}</p>
-                </div>
-                <FileText className="h-5 w-5 shrink-0 text-[#4A101D]" />
-              </div>
-              <dl className="grid grid-cols-2 gap-3 border-y border-[#F0E8DF] py-3 text-xs">
-                <div><dt className="text-[#6B5A5F]">Risk score</dt><dd className="mt-1 font-mono font-bold text-[#2A0913]">{report.riskScore === null ? 'Not scored' : `${report.riskScore}/100`}</dd></div>
-                <div><dt className="text-[#6B5A5F]">Findings</dt><dd className="mt-1 font-mono font-bold text-[#2A0913]">{report.findingCount}</dd></div>
-                <div className="col-span-2"><dt className="text-[#6B5A5F]">Completed</dt><dd className="mt-1 text-[#2A0913]">{new Date(report.generatedAt).toLocaleString()}</dd></div>
-              </dl>
-              <div className="flex gap-2">
-                <a href={`/api/reports/${report.id}?format=json`} className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl border border-[#D5C7B8] px-3 py-2 text-xs font-semibold text-[#2A0913] hover:bg-[#FAF6F0]">
-                  <Download className="h-4 w-4" /> JSON
-                </a>
-                <a href={`/api/reports/${report.id}?format=pdf`} className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#4A101D] px-3 py-2 text-xs font-semibold text-white hover:bg-[#5F1525]">
-                  <Download className="h-4 w-4" /> PDF
-                </a>
-              </div>
-              <Link href={`/systems/${report.systemId}`} className="text-xs font-semibold text-[#4A101D] hover:underline">View assessment</Link>
-            </article>
+        <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5]">
+          <p className="text-xs font-medium text-[#6B5A5F]">High-risk reports</p>
+          <p className="text-3xl font-serif font-bold text-[#4A101D] mt-2">
+            {loading ? '—' : reports.filter((report) => report.riskScore !== null && report.riskScore >= 60).length}
+          </p>
+        </div>
+        <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5]">
+          <p className="text-xs font-medium text-[#6B5A5F]">Average risk score</p>
+          <p className="text-3xl font-serif font-bold text-[#2A0913] mt-2">
+            {loading
+              ? '—'
+              : reports.length
+                ? Math.round(reports.reduce((sum, report) => sum + (report.riskScore ?? 0), 0) / reports.length)
+                : '—'}
+          </p>
+        </div>
+      </div>
+
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <label className="relative w-full sm:max-w-sm">
+          <Search className="absolute left-3 top-2.5 w-4 h-4 text-[#8C7B80]" />
+          <input
+            type="search"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Search reports or systems"
+            className="w-full pl-10 pr-4 py-2 text-sm bg-white border border-[#D5C7B8] rounded-xl text-[#2A0913]"
+          />
+        </label>
+        <div className="flex items-center gap-2">
+          {(['all', 'high', 'low'] as const).map((value) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => setFilter(value)}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold ${
+                filter === value ? 'bg-[#4A101D] text-white' : 'bg-white border border-[#D5C7B8] text-[#6B5A5F]'
+              }`}
+            >
+              {value === 'all' ? 'All reports' : value === 'high' ? 'High risk' : 'Other scores'}
+            </button>
           ))}
         </div>
+      </div>
+
+      {downloadError && (
+        <p role="alert" className="text-sm text-red-800 bg-red-50 border border-red-200 rounded-xl p-3">
+          {downloadError}
+        </p>
       )}
+      {error && (
+        <p role="alert" className="text-sm text-red-800 bg-red-50 border border-red-200 rounded-xl p-4">
+          {error}
+        </p>
+      )}
+      {loading && <p role="status" className="text-sm text-[#6B5A5F]">Loading your reports…</p>}
+      {!loading && !error && filteredReports.length === 0 && (
+        <div className="bg-white rounded-2xl p-12 text-center border border-[#E8DFD5]">
+          <FileText className="w-10 h-10 text-[#8C7B80] mx-auto mb-3" />
+          <h2 className="font-serif text-lg font-bold text-[#2A0913]">
+            {reports.length ? 'No reports matched your query' : 'No completed reports yet'}
+          </h2>
+          <p className="text-xs text-[#6B5A5F] mt-1">
+            {reports.length ? 'Try another search or filter.' : 'Complete an assessment to see its report here.'}
+          </p>
+        </div>
+      )}
+
+      <div className="space-y-4">
+        {filteredReports.map((report) => (
+          <article
+            key={report.id}
+            className="bg-white rounded-2xl p-6 border border-[#E8DFD5] flex flex-col lg:flex-row lg:items-center justify-between gap-6"
+          >
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-serif text-lg font-bold text-[#2A0913]">{report.systemName}</h2>
+                <span className="text-xs px-2.5 py-0.5 rounded-full bg-[#EFE8E0] text-[#6B5A5F]">{report.domain}</span>
+                {report.riskScore !== null && (
+                  <span className={`text-xs px-2.5 py-0.5 rounded-full font-bold ${
+                    report.riskScore >= 60 ? 'bg-[#4A101D] text-white' : 'bg-[#EFE8E0] text-[#2A0913]'
+                  }`}>
+                    Score: {report.riskScore}/100
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-[#6B5A5F]">
+                Completed {new Date(report.generatedAt).toLocaleString()} · {report.findingCount} findings
+              </p>
+            </div>
+            <div className="flex items-center gap-2.5 shrink-0">
+              <Link
+                href={`/systems/${encodeURIComponent(report.systemId)}`}
+                className="px-3.5 py-2 text-xs font-semibold text-[#2A0913] bg-white border border-[#D5C7B8] rounded-xl"
+              >
+                View system
+              </Link>
+              <button
+                type="button"
+                disabled={downloading !== null}
+                onClick={() => void downloadReport(report, 'json')}
+                className="px-3.5 py-2 text-xs font-semibold text-[#2A0913] bg-white border border-[#D5C7B8] rounded-xl disabled:opacity-50"
+              >
+                JSON
+              </button>
+              <button
+                type="button"
+                disabled={downloading !== null}
+                onClick={() => void downloadReport(report, 'pdf')}
+                className="px-4 py-2 text-xs font-semibold text-white bg-[#4A101D] rounded-xl inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {report.riskScore !== null && report.riskScore >= 60
+                  ? <AlertTriangle className="w-3.5 h-3.5" />
+                  : <Download className="w-3.5 h-3.5" />}
+                {downloading === `${report.id}:pdf` ? 'Preparing…' : 'Download PDF'}
+              </button>
+            </div>
+          </article>
+        ))}
+      </div>
     </div>
   );
 }

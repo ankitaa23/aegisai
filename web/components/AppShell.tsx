@@ -1,15 +1,35 @@
 'use client';
 
 import React, { Suspense } from 'react';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
+import { useSession } from 'next-auth/react';
+import { useEffect } from 'react';
 import { Sidebar } from '@/components/Sidebar';
 
 function AppShellInner({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const isStandalonePage = pathname === '/login' || pathname === '/landing';
+  const router = useRouter();
+  const { status } = useSession();
+  const isPublicPage = pathname === '/login' || pathname === '/landing';
 
-  if (isStandalonePage) {
+  useEffect(() => {
+    if (!isPublicPage && status === 'unauthenticated') {
+      router.replace('/login');
+    } else if (pathname === '/login' && status === 'authenticated') {
+      router.replace('/');
+    }
+  }, [isPublicPage, pathname, router, status]);
+
+  if (isPublicPage) {
     return <>{children}</>;
+  }
+
+  if (status !== 'authenticated') {
+    return (
+      <div className="flex h-screen items-center justify-center bg-[#F7F2EB]">
+        <p role="status" className="text-sm text-stone-600">Checking your session…</p>
+      </div>
+    );
   }
 
   return (

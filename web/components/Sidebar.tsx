@@ -16,8 +16,8 @@ import {
 export function Sidebar() {
   const pathname = usePathname();
   const { data: session } = useSession();
-  const displayName = session?.user?.name || session?.user?.githubUsername || 'Signed-in user';
-  const avatar = displayName.slice(0, 1).toUpperCase();
+  const displayName = session?.user?.name || session?.user?.email || 'Signed-in user';
+  const initial = displayName.trim().charAt(0).toUpperCase() || 'U';
 
   const navItems = [
     {
@@ -112,21 +112,19 @@ export function Sidebar() {
 
       {/* User Workspace Profile Footer */}
       <div className="p-4 mx-3 mb-4 rounded-xl bg-black/15 border border-white/10 flex items-center gap-3">
-        <div className="w-9 h-9 rounded-full bg-[#F7F2EB] text-[#380914] font-bold text-sm flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition">
-          {avatar}
+        <div className="w-9 h-9 rounded-full bg-[#F7F2EB] text-[#380914] font-bold text-sm flex items-center justify-center shrink-0 shadow-xs">
+          {initial}
         </div>
-        <div className="truncate flex-1">
+        <div className="truncate">
           <p className="text-sm font-semibold text-white truncate">{displayName}</p>
-          <p className="text-[11px] text-[#D8BCC3] truncate">GitHub account</p>
+          <button
+            type="button"
+            onClick={() => signOut({ redirectTo: '/login' })}
+            className="text-[11px] text-[#D8BCC3] hover:text-white underline underline-offset-2"
+          >
+            Sign out
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => signOut({ redirectTo: '/login' })}
-          className="text-[11px] text-[#E5CBD2] hover:text-white"
-          aria-label="Sign out"
-        >
-          Sign out
-        </button>
       </div>
     </aside>
   );

@@ -2,7 +2,7 @@ import { access, readFile } from 'fs/promises';
 import path from 'path';
 import { prisma } from '@/lib/prisma';
 import { dbStore } from '@/lib/store';
-import { LocalStorageProvider } from '@/lib/storage';
+import { getStorageRoot, LocalStorageProvider } from '@/lib/storage';
 import { z } from 'zod';
 
 export interface M3Artifact {
@@ -99,7 +99,7 @@ export async function loadM3Assessment(assessmentId: string): Promise<M3Assessme
 
 export async function readM3Artifact(artifact: M3Artifact): Promise<Buffer> {
   const resolved = path.resolve(artifact.storageKey);
-  const storageRoot = `${path.resolve(process.cwd(), 'storage')}${path.sep}`;
+  const storageRoot = `${getStorageRoot()}${path.sep}`;
   if (resolved.startsWith(storageRoot)) {
     return storage.getFile(resolved);
   }
@@ -122,7 +122,7 @@ export function assertM3DatasetSize(dataset: Buffer) {
 
 export async function getM3ModelPath(artifact: M3Artifact): Promise<string> {
   const resolved = path.resolve(artifact.storageKey);
-  const storageRoot = `${path.resolve(process.cwd(), 'storage')}${path.sep}`;
+  const storageRoot = `${getStorageRoot()}${path.sep}`;
   if (resolved.startsWith(storageRoot)) {
     await access(resolved);
     return resolved;

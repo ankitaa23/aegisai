@@ -27,28 +27,21 @@ cp .env.example .env
 cp .env.example web/.env
 ```
 
-Before signing in, register a GitHub OAuth app with callback URL
-`http://localhost:3000/api/auth/callback/github`, then set `AUTH_GITHUB_ID`,
-`AUTH_GITHUB_SECRET`, `AUTH_SECRET`, and `AUTH_GITHUB_ALLOWED_USERS` in
-`web/.env`. The allowlist is a comma-separated list of GitHub usernames.
-Access is limited to allowlisted accounts and unexpired invitations. For a
-deployment behind a trusted reverse proxy, set `AUTH_TRUST_HOST=true`; only do
-so when the proxy controls the forwarded host headers. Do not deploy with the
-example OAuth values.
+Configure Google OAuth in `web/.env` before signing in. Create an OAuth 2.0
+Web application client in Google Cloud Console and add
+`http://localhost:3000/api/auth/callback/google` as an authorized redirect URI.
+Set `AUTH_SECRET`, `AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET`, and `AUTH_URL` using
+server-side values; do not expose credentials through `NEXT_PUBLIC_` variables.
+See [Google authentication and ownership](docs/google-auth-and-ownership.md)
+for production setup and migration requirements.
 
 ### 3. Web UI (Next.js)
 ```bash
 cd web
 npm install
-npx prisma db push
+npx prisma migrate deploy
 npm run dev
 ```
-
-`prisma db push` applies the complete Prisma schema, including workspace
-settings and reviewer invitations. For local UI work without PostgreSQL,
-the app has an in-memory demo fallback; its records are not durable across
-server restarts. Uploaded artifact bytes are stored under `STORAGE_DIR`
-(default `web/storage`).
 
 ### 4. ML Service (FastAPI)
 Open a new terminal and run:
@@ -75,4 +68,4 @@ uvicorn app.main:app --reload
 | M2 | Data & Model Risk | Completed ([Docs](docs/modules/M2_data_model_risk.md)) |
 | M3 | Security & Explainability | Completed ([Docs](docs/modules/M3_security_explainability.md)) |
 | M4 | Governance Mapping | Skeleton |
-| M5 | Scoring/Dashboard/Reporting | Skeleton |
+| M5 | Scoring/Dashboard/Reporting | Partial (owner-scoped reports and exports) |
