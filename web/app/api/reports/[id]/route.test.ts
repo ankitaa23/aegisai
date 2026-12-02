@@ -3,11 +3,13 @@ import { NextRequest } from 'next/server';
 import { dbStore } from '@/lib/store';
 
 const mocks = vi.hoisted(() => ({
-  auth: vi.fn(),
   assessmentFindFirst: vi.fn(),
 }));
 
-vi.mock('@/auth', () => ({ auth: mocks.auth }));
+vi.mock('@/lib/demoWorkspace', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/demoWorkspace')>(),
+  getDemoUser: async () => ({ id: 'user-a' }),
+}));
 vi.mock('@/lib/prisma', () => ({
   prisma: { assessment: { findFirst: mocks.assessmentFindFirst } },
 }));
@@ -28,7 +30,6 @@ function params() {
 describe('GET /api/reports/[id]', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.auth.mockResolvedValue({ user: { id: 'user-a' } });
     mocks.assessmentFindFirst.mockResolvedValue(null);
   });
 
@@ -37,16 +38,7 @@ describe('GET /api/reports/[id]', () => {
     dbStore.systems.delete(memorySystemId);
   });
 
-  it('rejects unauthenticated report exports', async () => {
-    mocks.auth.mockResolvedValueOnce(null);
-
-    const response = await GET(request(), params());
-
-    expect(response.status).toBe(401);
-    expect(mocks.assessmentFindFirst).not.toHaveBeenCalled();
-  });
-
-  it('rejects another user report by assessment ID substitution', async () => {
+  it('returns not found when the requested assessment does not exist', async () => {
     const response = await GET(request(), params());
 
     expect(response.status).toBe(404);
@@ -54,13 +46,12 @@ describe('GET /api/reports/[id]', () => {
       expect.objectContaining({
         where: {
           id: reportId,
-          aiSystem: { is: { createdByUserId: 'user-a' } },
         },
       }),
     );
   });
 
-  it('does not expose a foreign report from the in-memory fallback', async () => {
+  it('returns reports from any prior owner in the shared in-memory workspace', async () => {
     const template = Array.from(dbStore.systems.values())[0];
     if (!template) throw new Error('Expected base system fixture');
     dbStore.systems.set(memorySystemId, {
@@ -80,7 +71,9 @@ describe('GET /api/reports/[id]', () => {
 
     const response = await GET(request(), params());
 
-    expect(response.status).toBe(404);
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.id).toBe(reportId);
   });
 
   it('returns valid JSON for an owned completed report', async () => {

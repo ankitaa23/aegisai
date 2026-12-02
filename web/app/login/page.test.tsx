@@ -1,61 +1,25 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import LoginPage from './page';
 
-const mocks = vi.hoisted(() => ({ signIn: vi.fn() }));
-vi.mock('next-auth/react', () => ({ signIn: mocks.signIn }));
+const mocks = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: mocks.push }),
+}));
 
-describe('Google login page', () => {
+describe('demo login page', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it('starts Google OAuth and returns to the app', async () => {
-    mocks.signIn.mockResolvedValue(undefined);
+  it('submits the demo form to the dashboard without authenticating', () => {
     render(<LoginPage />);
 
-    fireEvent.click(screen.getByRole('button', { name: /continue with google/i }));
+    expect(screen.getByText(/credentials are never transmitted or saved/i)).toBeTruthy();
+    expect(screen.getByRole('link', { name: /create a demo profile/i }).getAttribute('href')).toBe('/register');
 
-    await waitFor(() => {
-      expect(mocks.signIn).toHaveBeenCalledWith('google', { redirectTo: '/' });
-    });
-  });
+    fireEvent.submit(screen.getByRole('form', { name: /demo login form/i }));
 
-  it('honors a safe same-origin callback path', async () => {
-    mocks.signIn.mockResolvedValue(undefined);
-    window.history.replaceState({}, '', '/login?callbackUrl=%2Fsystems%2Fowned%3Ftab%3Dresults');
-    render(<LoginPage />);
-
-    fireEvent.click(screen.getByRole('button', { name: /continue with google/i }));
-
-    await waitFor(() => {
-      expect(mocks.signIn).toHaveBeenCalledWith('google', {
-        redirectTo: '/systems/owned?tab=results',
-      });
-    });
-  });
-
-  it('rejects an external callback URL', async () => {
-    mocks.signIn.mockResolvedValue(undefined);
-    window.history.replaceState({}, '', '/login?callbackUrl=https%3A%2F%2Fevil.example');
-    render(<LoginPage />);
-
-    fireEvent.click(screen.getByRole('button', { name: /continue with google/i }));
-
-    await waitFor(() => {
-      expect(mocks.signIn).toHaveBeenCalledWith('google', { redirectTo: '/' });
-    });
-  });
-
-  it('shows an error when the OAuth flow cannot be started', async () => {
-    mocks.signIn.mockRejectedValue(new Error('OAuth unavailable'));
-    render(<LoginPage />);
-
-    fireEvent.click(screen.getByRole('button', { name: /continue with google/i }));
-
-    const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toBe(
-      'Unable to start Google sign-in. Please try again.',
-    );
+    expect(mocks.push).toHaveBeenCalledWith('/');
   });
 });

@@ -2,19 +2,17 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { dbStore } from '@/lib/store';
 import {
-  getAuthenticatedUser,
-  isMemoryAssessmentOwned,
-  ownedAssessmentWhere,
-  unauthorizedResponse,
-} from '@/lib/authz';
+  getDemoUser,
+  isMemoryAssessmentInDemoWorkspace,
+  demoAssessmentWhere,
+} from '@/lib/demoWorkspace';
 
 export async function GET() {
-  const user = await getAuthenticatedUser();
-  if (!user) return unauthorizedResponse();
+  const user = await getDemoUser();
 
   try {
     const assessments = await prisma.assessment.findMany({
-      where: { ...ownedAssessmentWhere(user.id), status: 'completed' },
+      where: { ...demoAssessmentWhere(user.id), status: 'completed' },
       include: {
         aiSystem: { select: { name: true, domainContext: true } },
         findings: true,
@@ -36,13 +34,13 @@ export async function GET() {
       })),
     });
   } catch (error) {
-    console.warn('Unable to load reports from PostgreSQL; checking owned local records.', error);
+    console.warn('Unable to load reports from PostgreSQL; checking shared local records.', error);
   }
 
   const data = Array.from(dbStore.assessments.values())
     .filter(
       (assessment) =>
-        assessment.status === 'completed' && isMemoryAssessmentOwned(user.id, assessment.id),
+        assessment.status === 'completed' && isMemoryAssessmentInDemoWorkspace(user.id, assessment.id),
     )
     .map((assessment) => {
       const system = dbStore.systems.get(assessment.systemId);

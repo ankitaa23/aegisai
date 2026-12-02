@@ -1,7 +1,6 @@
 import type { Metadata } from 'next';
 import { Inter, Newsreader } from 'next/font/google';
 import { AppShell } from '@/components/AppShell';
-import { AuthProvider } from '@/components/AuthProvider';
 import './globals.css';
 
 const inter = Inter({
@@ -30,9 +29,7 @@ export default function RootLayout({
   return (
     <html lang="en" className={`${inter.variable} ${newsreader.variable}`}>
       <body className="bg-[#F7F2EB] text-[#221216] antialiased">
-        <AuthProvider>
-          <AppShell>{children}</AppShell>
-        </AuthProvider>
+        <AppShell>{children}</AppShell>
       </body>
     </html>
   );

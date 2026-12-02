@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
 const mocks = vi.hoisted(() => ({
-  auth: vi.fn(),
   findMany: vi.fn(),
   findFirst: vi.fn(),
   findUnique: vi.fn(),
@@ -13,7 +12,10 @@ const mocks = vi.hoisted(() => ({
   deleteFile: vi.fn(),
 }));
 
-vi.mock('@/auth', () => ({ auth: mocks.auth }));
+vi.mock('@/lib/demoWorkspace', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/demoWorkspace')>(),
+  getDemoUser: async () => ({ id: 'user-a' }),
+}));
 vi.mock('@/lib/prisma', () => ({
   prisma: {
     aiSystem: {
@@ -47,13 +49,12 @@ const basePayload = {
   assessmentScope: { runDataRisk: true, runSecurity: false, runGovernance: false },
 };
 
-describe('systems API authentication, ownership, and intake', () => {
+describe('shared demo systems API and intake', () => {
   let existingSystemIds: Set<string>;
 
   beforeEach(() => {
     vi.clearAllMocks();
     existingSystemIds = new Set(dbStore.systems.keys());
-    mocks.auth.mockResolvedValue({ user: { id: 'user-a' } });
     mocks.findMany.mockResolvedValue([]);
     mocks.create.mockRejectedValue(new Error('Database unavailable'));
     mocks.uploadFile.mockImplementation(async (_buffer: Buffer, filename: string) => `memory://${filename}`);
@@ -71,22 +72,13 @@ describe('systems API authentication, ownership, and intake', () => {
     }
   });
 
-  it('rejects unauthenticated system listing', async () => {
-    mocks.auth.mockResolvedValue(null);
-
-    const response = await GET(new NextRequest('http://localhost/api/systems'));
-
-    expect(response.status).toBe(401);
-    expect(mocks.findMany).not.toHaveBeenCalled();
-  });
-
-  it('filters system listing and related data by the authenticated user', async () => {
+  it('lists systems from the shared demo workspace', async () => {
     const response = await GET(new NextRequest('http://localhost/api/systems'));
 
     expect(response.status).toBe(200);
     expect(mocks.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { createdByUserId: 'user-a' },
+        where: {},
         include: {
           assessments: {
             include: { artifacts: true, findings: true, scores: true },
@@ -97,34 +89,35 @@ describe('systems API authentication, ownership, and intake', () => {
     );
   });
 
-  it('does not expose unowned legacy in-memory demo systems when PostgreSQL is unavailable', async () => {
+  it('exposes existing systems in the shared memory workspace when PostgreSQL is unavailable', async () => {
     mocks.findMany.mockRejectedValue(new Error('Database unavailable'));
 
     const response = await GET(new NextRequest('http://localhost/api/systems'));
     const result = await response.json();
 
     expect(response.status).toBe(200);
-    expect(result.data).toEqual([]);
+    expect(result.data.length).toBeGreaterThan(0);
   });
 
-  it('does not disclose a system owned by another user', async () => {
-    mocks.findFirst.mockResolvedValue(null);
+  it('allows access to a system created by a previous account', async () => {
+    mocks.findFirst.mockResolvedValue({ id: 'system-b' });
+    mocks.findUnique.mockResolvedValue({ id: 'system-b', createdByUserId: 'previous-user' });
 
     const response = await getSystem(
       new NextRequest('http://localhost/api/systems/system-b'),
       { params: Promise.resolve({ id: 'system-b' }) },
     );
 
-    expect(response.status).toBe(404);
+    expect(response.status).toBe(200);
     expect(mocks.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { createdByUserId: 'user-a', id: 'system-b' },
+        where: { id: 'system-b' },
       }),
     );
   });
 
-  it('returns persisted findings and score snapshots with the owned system', async () => {
-    mocks.findFirst.mockResolvedValue({ id: 'system-a', createdByUserId: 'user-a' });
+  it('returns persisted findings and score snapshots from the shared workspace', async () => {
+    mocks.findFirst.mockResolvedValue({ id: 'system-a' });
     mocks.findUnique.mockResolvedValue({
       id: 'system-a',
       createdByUserId: 'user-a',
@@ -142,7 +135,7 @@ describe('systems API authentication, ownership, and intake', () => {
 
     expect(response.status).toBe(200);
     expect(mocks.findUnique).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: 'system-a', createdByUserId: 'user-a' },
+      where: { id: 'system-a' },
       include: {
         assessments: {
           include: {
@@ -177,7 +170,7 @@ describe('systems API authentication, ownership, and intake', () => {
     expect(mocks.create).not.toHaveBeenCalled();
   });
 
-  it('derives new system ownership from the authenticated session', async () => {
+  it('associates new systems with the shared demo user', async () => {
     mocks.create.mockResolvedValue({
       id: 'system-a',
       createdByUserId: 'user-a',
@@ -247,7 +240,7 @@ describe('systems API authentication, ownership, and intake', () => {
     expect(mocks.uploadFile).not.toHaveBeenCalled();
     expect(mocks.create).not.toHaveBeenCalled();
   });
-  it('stores uploaded file bytes with the created assessment in the owner-scoped memory store', async () => {
+  it('stores uploaded file bytes with the created assessment in the shared memory store', async () => {
     const csv = 'name,gender\nA,woman';
     const formData = new FormData();
     formData.set('payload', JSON.stringify({

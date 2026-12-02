@@ -526,7 +526,7 @@ export default function DashboardPage() {
                     stroke="#EFE8E0"
                     strokeWidth="3.8"
                   />
-                  {/* Risk-tier arcs are based on the authenticated user's systems. */}
+                  {/* Risk-tier arcs are based on systems in the shared demo workspace. */}
                   <path
                     d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
                     fill="none"

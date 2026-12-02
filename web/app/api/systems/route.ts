@@ -17,10 +17,9 @@ import {
 import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import {
-  getAuthenticatedUser,
-  ownedSystemWhere,
-  unauthorizedResponse,
-} from '@/lib/authz';
+  getDemoUser,
+  demoSystemWhere,
+} from '@/lib/demoWorkspace';
 
 const createSystemApiSchema = z.object({
   name: z.string().min(3).max(100),
@@ -77,8 +76,7 @@ function sanitizeSystem<
 }
 
 export async function GET(request: NextRequest) {
-  const user = await getAuthenticatedUser();
-  if (!user) return unauthorizedResponse();
+  const user = await getDemoUser();
 
   try {
     const { searchParams } = new URL(request.url);
@@ -89,7 +87,7 @@ export async function GET(request: NextRequest) {
     // Attempt Prisma first
     try {
       const dbSystems = await prisma.aiSystem.findMany({
-        where: ownedSystemWhere(user.id),
+        where: demoSystemWhere(user.id),
         include: {
           assessments: {
             include: { artifacts: true, findings: true, scores: true },
@@ -120,7 +118,6 @@ export async function GET(request: NextRequest) {
     }
 
     let list = Array.from(dbStore.systems.values())
-      .filter((system) => system.createdByUserId === user.id)
       .map((system) => ({
       ...system,
       assessments: Array.from(dbStore.assessments.values())
@@ -162,8 +159,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const user = await getAuthenticatedUser();
-  if (!user) return unauthorizedResponse();
+  const user = await getDemoUser();
 
   const uploadedStorageKeys: string[] = [];
   try {

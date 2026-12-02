@@ -6,7 +6,6 @@ import { GET as getAssessment, PATCH as patchAssessment } from './[id]/route';
 import { GET as getArtifact } from '../artifacts/[id]/route';
 
 const mocks = vi.hoisted(() => ({
-  auth: vi.fn(),
   assessmentFindFirst: vi.fn(),
   assessmentFindUnique: vi.fn(),
   assessmentUpdate: vi.fn(),
@@ -16,7 +15,10 @@ const mocks = vi.hoisted(() => ({
   storageDelete: vi.fn(),
 }));
 
-vi.mock('@/auth', () => ({ auth: mocks.auth }));
+vi.mock('@/lib/demoWorkspace', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/demoWorkspace')>(),
+  getDemoUser: async () => ({ id: 'user-a' }),
+}));
 vi.mock('@/lib/prisma', () => ({
   prisma: {
     assessment: {
@@ -46,10 +48,9 @@ function routeParams() {
   return { params: Promise.resolve({ id: assessmentId }) };
 }
 
-describe('assessment and artifact ownership routes', () => {
+describe('shared demo assessment and artifact routes', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.auth.mockResolvedValue({ user: { id: 'user-a' } });
   });
 
   afterEach(() => {
@@ -58,20 +59,7 @@ describe('assessment and artifact ownership routes', () => {
     dbStore.assessments.delete(assessmentId);
   });
 
-  it('rejects unauthenticated assessment access before querying private data', async () => {
-    mocks.auth.mockResolvedValueOnce(null);
-
-    const response = await getAssessment(
-      new NextRequest(`http://localhost/api/assessments/${assessmentId}`),
-      routeParams(),
-    );
-
-    expect(response.status).toBe(401);
-    expect(mocks.assessmentFindFirst).not.toHaveBeenCalled();
-    expect(mocks.assessmentFindUnique).not.toHaveBeenCalled();
-  });
-
-  it('rejects another user assessment reads and updates before reading or mutating it', async () => {
+  it('returns not found for a nonexistent assessment', async () => {
     mocks.assessmentFindFirst.mockResolvedValue(null);
 
     const readResponse = await getAssessment(
@@ -93,7 +81,7 @@ describe('assessment and artifact ownership routes', () => {
     expect(mocks.assessmentUpdate).not.toHaveBeenCalled();
   });
 
-  it('rejects another user artifact read and scopes the ownership lookup to the session user', async () => {
+  it('looks up artifacts in the shared demo workspace', async () => {
     mocks.artifactFindFirst.mockResolvedValue(null);
 
     const response = await getArtifact(
@@ -105,11 +93,6 @@ describe('assessment and artifact ownership routes', () => {
     expect(mocks.artifactFindFirst).toHaveBeenCalledWith({
       where: {
         id: artifactId,
-        assessment: {
-          is: {
-            aiSystem: { is: { createdByUserId: 'user-a' } },
-          },
-        },
       },
       select: { id: true },
     });
@@ -133,18 +116,13 @@ describe('assessment and artifact ownership routes', () => {
       where: {
         id: artifactId,
         assessmentId,
-        assessment: {
-          is: {
-            aiSystem: { is: { createdByUserId: 'user-a' } },
-          },
-        },
       },
     });
     expect(mocks.artifactDeleteMany).not.toHaveBeenCalled();
     expect(mocks.storageDelete).not.toHaveBeenCalled();
   });
 
-  it('does not disclose a foreign in-memory assessment after the database stops returning it', async () => {
+  it('returns a prior-owner assessment from the in-memory demo workspace', async () => {
     const seedSystem = Array.from(dbStore.systems.values())[0];
     if (!seedSystem) throw new Error('Expected seeded system fixture');
     dbStore.systems.set(memorySystemId, {
@@ -172,7 +150,7 @@ describe('assessment and artifact ownership routes', () => {
       routeParams(),
     );
 
-    expect(response.status).toBe(404);
+    expect(response.status).toBe(200);
   });
 
   it('masks the LLM auth header in both system fields in the in-memory fallback', async () => {
@@ -216,7 +194,7 @@ describe('assessment and artifact ownership routes', () => {
     expect(JSON.stringify(responseBody)).not.toContain('sensitive-test-token');
   });
 
-  it('does not mutate a foreign in-memory assessment when the database update fails', async () => {
+  it('updates a prior-owner assessment in the shared in-memory workspace', async () => {
     const seedSystem = Array.from(dbStore.systems.values())[0];
     if (!seedSystem) throw new Error('Expected seeded system fixture');
     dbStore.systems.set(memorySystemId, {
@@ -248,8 +226,8 @@ describe('assessment and artifact ownership routes', () => {
       routeParams(),
     );
 
-    expect(response.status).toBe(404);
-    expect(dbStore.assessments.get(assessmentId)?.status).toBe('draft');
+    expect(response.status).toBe(200);
+    expect(dbStore.assessments.get(assessmentId)?.status).toBe('completed');
     expect(mocks.assessmentUpdate).not.toHaveBeenCalled();
   });
 });

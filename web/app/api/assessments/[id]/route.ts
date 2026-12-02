@@ -4,25 +4,23 @@ import { dbStore } from '@/lib/store';
 import { maskLlmConfig, updateAssessmentInputSchema } from '@/lib/m1-validation';
 import { validateStatusTransition } from '@/lib/assessment-status';
 import {
-  getAuthenticatedUser,
-  isMemoryAssessmentOwned,
-  ownedAssessmentAccess,
-  ownedAssessmentWhere,
-  unauthorizedResponse,
-} from '@/lib/authz';
+  getDemoUser,
+  isMemoryAssessmentInDemoWorkspace,
+  demoAssessmentAccess,
+  demoAssessmentWhere,
+} from '@/lib/demoWorkspace';
 
 export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const user = await getAuthenticatedUser();
-  if (!user) return unauthorizedResponse();
+  const user = await getDemoUser();
 
   try {
     const { id } = await params;
-    const accessError = await ownedAssessmentAccess(user.id, id);
+    const accessError = await demoAssessmentAccess(user.id, id);
     if (accessError) return accessError;
 
     try {
       const assessment = await prisma.assessment.findFirst({
-        where: ownedAssessmentWhere(user.id, id),
+        where: demoAssessmentWhere(user.id, id),
         include: {
           aiSystem: true,
           artifacts: true,
@@ -45,7 +43,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
     }
 
     const memAssessment = dbStore.assessments.get(id);
-    if (!memAssessment || !isMemoryAssessmentOwned(user.id, id)) {
+    if (!memAssessment || !isMemoryAssessmentInDemoWorkspace(user.id, id)) {
       return NextResponse.json({ error: { message: 'Assessment not found' } }, { status: 404 });
     }
 
@@ -76,12 +74,11 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
 }
 
 export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const user = await getAuthenticatedUser();
-  if (!user) return unauthorizedResponse();
+  const user = await getDemoUser();
 
   try {
     const { id } = await params;
-    const accessError = await ownedAssessmentAccess(user.id, id);
+    const accessError = await demoAssessmentAccess(user.id, id);
     if (accessError) return accessError;
 
     const body = await request.json();
@@ -98,7 +95,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
 
     try {
       const existing = await prisma.assessment.findFirst({
-        where: ownedAssessmentWhere(user.id, id),
+        where: demoAssessmentWhere(user.id, id),
         include: { artifacts: true },
       });
 
@@ -135,7 +132,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     }
 
     const memAssessment = dbStore.assessments.get(id);
-    if (!memAssessment || !isMemoryAssessmentOwned(user.id, id)) {
+    if (!memAssessment || !isMemoryAssessmentInDemoWorkspace(user.id, id)) {
       return NextResponse.json({ error: { message: 'Assessment not found' } }, { status: 404 });
     }
 

@@ -5,12 +5,11 @@ import { Assessment } from '@/lib/types/system';
 import { assessmentStatusEnum } from '@/lib/m1-validation';
 import { z } from 'zod';
 import {
-  getAuthenticatedUser,
-  isMemorySystemOwned,
-  ownedSystemAccess,
-  ownedSystemWhere,
-  unauthorizedResponse,
-} from '@/lib/authz';
+  getDemoUser,
+  isMemorySystemInDemoWorkspace,
+  demoSystemAccess,
+  demoSystemWhere,
+} from '@/lib/demoWorkspace';
 
 const createAssessmentSchema = z.object({
   runDataRisk: z.boolean().default(true),
@@ -23,17 +22,16 @@ export async function GET(
   _request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const user = await getAuthenticatedUser();
-  if (!user) return unauthorizedResponse();
+  const user = await getDemoUser();
 
   try {
     const { id } = await params;
-    const accessError = await ownedSystemAccess(user.id, id);
+    const accessError = await demoSystemAccess(user.id, id);
     if (accessError) return accessError;
 
     try {
       const assessments = await prisma.assessment.findMany({
-        where: { aiSystemId: id, aiSystem: { is: { createdByUserId: user.id } } },
+        where: { aiSystemId: id },
         include: { artifacts: true },
         orderBy: { createdAt: 'desc' },
       });
@@ -45,7 +43,7 @@ export async function GET(
     }
 
     const system = dbStore.systems.get(id);
-    if (!system || !isMemorySystemOwned(user.id, id)) {
+    if (!system || !isMemorySystemInDemoWorkspace(user.id, id)) {
       return NextResponse.json({ error: 'System not found' }, { status: 404 });
     }
 
@@ -66,12 +64,11 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const user = await getAuthenticatedUser();
-  if (!user) return unauthorizedResponse();
+  const user = await getDemoUser();
 
   try {
     const { id } = await params;
-    const accessError = await ownedSystemAccess(user.id, id);
+    const accessError = await demoSystemAccess(user.id, id);
     if (accessError) return accessError;
 
     const body = await request.json();
@@ -88,7 +85,7 @@ export async function POST(
 
     try {
       const system = await prisma.aiSystem.findFirst({
-        where: ownedSystemWhere(user.id, id),
+        where: demoSystemWhere(user.id, id),
       });
       if (system) {
         const created = await prisma.assessment.create({
@@ -107,7 +104,7 @@ export async function POST(
     }
 
     const system = dbStore.systems.get(id);
-    if (!system || !isMemorySystemOwned(user.id, id)) {
+    if (!system || !isMemorySystemInDemoWorkspace(user.id, id)) {
       return NextResponse.json({ error: 'System not found' }, { status: 404 });
     }
 

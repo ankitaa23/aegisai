@@ -3,7 +3,6 @@ import { NextRequest } from 'next/server';
 import { GET, POST } from './route';
 
 const mocks = vi.hoisted(() => ({
-  auth: vi.fn(),
   assessmentFindFirst: vi.fn(),
   fetchMlService: vi.fn(),
   loadM3Assessment: vi.fn(),
@@ -22,7 +21,10 @@ const mocks = vi.hoisted(() => ({
   transaction: vi.fn(),
 }));
 
-vi.mock('@/auth', () => ({ auth: mocks.auth }));
+vi.mock('@/lib/demoWorkspace', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/demoWorkspace')>(),
+  getDemoUser: async () => ({ id: 'user-a' }),
+}));
 
 vi.mock('@/lib/mlClient', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/mlClient')>();
@@ -145,26 +147,18 @@ function request(body: unknown) {
 describe('POST /api/assessments/[id]/run/explainability', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.auth.mockResolvedValue({ user: { id: 'user-a' } });
     setupAssessment();
   });
 
-  it('rejects unauthenticated and cross-user requests before invoking ML or persisting results', async () => {
-    const explainRequest = () => request({ operation: 'global' });
-
-    mocks.auth.mockResolvedValueOnce(null);
-    const unauthenticated = await POST(
-      explainRequest(),
-      { params: Promise.resolve({ id: assessmentId }) },
-    );
-    expect(unauthenticated.status).toBe(401);
-
+  it('does not explain predictions for an assessment that does not exist', async () => {
     mocks.assessmentFindFirst.mockResolvedValueOnce(null);
-    const crossUser = await POST(
-      explainRequest(),
+
+    const response = await POST(
+      request({ operation: 'global' }),
       { params: Promise.resolve({ id: assessmentId }) },
     );
-    expect(crossUser.status).toBe(404);
+
+    expect(response.status).toBe(404);
     expect(mocks.fetchMlService).not.toHaveBeenCalled();
     expect(mocks.resultUpsert).not.toHaveBeenCalled();
     expect(mocks.findingDeleteMany).not.toHaveBeenCalled();
@@ -298,7 +292,6 @@ describe('POST /api/assessments/[id]/run/explainability', () => {
 describe('GET /api/assessments/[id]/run/explainability', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.auth.mockResolvedValue({ user: { id: 'user-a' } });
     setupAssessment();
   });
 
@@ -318,23 +311,13 @@ describe('GET /api/assessments/[id]/run/explainability', () => {
     expect(payload.data.findings).toHaveLength(1);
   });
 
-  it('rejects unauthenticated and cross-user result reads', async () => {
-    const getRequest = () =>
-      new NextRequest(`http://localhost/api/assessments/${assessmentId}/run/explainability`);
-
-    mocks.auth.mockResolvedValueOnce(null);
-    const unauthenticated = await GET(
-      getRequest(),
-      { params: Promise.resolve({ id: assessmentId }) },
-    );
-    expect(unauthenticated.status).toBe(401);
-
+  it('does not return results for an assessment that does not exist', async () => {
     mocks.assessmentFindFirst.mockResolvedValueOnce(null);
-    const crossUser = await GET(
-      getRequest(),
+    const response = await GET(
+      new NextRequest(`http://localhost/api/assessments/${assessmentId}/run/explainability`),
       { params: Promise.resolve({ id: assessmentId }) },
     );
-    expect(crossUser.status).toBe(404);
+    expect(response.status).toBe(404);
     expect(mocks.resultFindUnique).not.toHaveBeenCalled();
     expect(mocks.findingFindMany).not.toHaveBeenCalled();
   });
