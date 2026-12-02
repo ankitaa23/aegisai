@@ -70,4 +70,4 @@ uvicorn app.main:app --reload
 | M2 | Data & Model Risk | Completed ([Docs](docs/modules/M2_data_model_risk.md)) |
 | M3 | Security & Explainability | Completed ([Docs](docs/modules/M3_security_explainability.md)) |
 | M4 | Governance Mapping | Completed ([Docs](docs/modules/M4_governance.md)) |
-| M5 | Scoring/Dashboard/Reporting | Partial (shared demo workspace reports and exports) |
+| M5 | Scoring/Dashboard/Reporting | Completed ([Docs](docs/modules/M5_scoring_dashboard_reporting.md)) |

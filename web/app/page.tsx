@@ -8,9 +8,14 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import type { AiSystem } from '@/lib/types/system';
+import type { RiskBand } from '@/lib/scoring/config';
+import { getRiskBand } from '@/lib/scoring/engine';
+import { getBandBadgeClasses, getBandLabel } from '@/lib/scoring/priority';
 
 export default function DashboardPage() {
   const [searchQuery, setSearchQuery] = useState('');
+  const [bandFilter, setBandFilter] = useState<'all' | RiskBand>('all');
+  const [sortBy, setSortBy] = useState<'recent' | 'score_desc' | 'name'>('recent');
   const [systems, setSystems] = useState<AiSystem[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -82,8 +87,23 @@ export default function DashboardPage() {
     const latestAssessment = [...(system.assessments ?? [])].sort(
       (left, right) => new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime(),
     )[0];
-    const latestScore = latestAssessment?.scores?.[0]?.overall ?? latestAssessment?.overallScore ?? null;
+    const sortedSnapshots = [...(latestAssessment?.scores ?? [])].sort(
+      (left, right) => new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime(),
+    );
+    const latestSnapshot = sortedSnapshots[0];
+    const meta = (latestSnapshot?.domains ?? {}) as { band?: RiskBand; overall?: number | null };
+    const isNotAssessed = meta.band === 'not_assessed' || meta.overall === null;
+    const latestScore = isNotAssessed
+      ? null
+      : (latestSnapshot?.overall ?? latestAssessment?.overallScore ?? null);
+    const riskBand: RiskBand = isNotAssessed
+      ? 'not_assessed'
+      : (meta.band ?? getRiskBand(latestScore));
     const latestFindings = latestAssessment?.findings ?? [];
+    const updatedTimestamp = latestAssessment
+      ? new Date(latestAssessment.updatedAt).getTime()
+      : new Date(system.updatedAt).getTime();
+
     return {
       id: system.id,
       name: system.name,
@@ -97,6 +117,7 @@ export default function DashboardPage() {
           }[latestAssessment.status] ?? 'No assessment')
         : 'No assessment',
       riskScore: latestScore,
+      riskBand,
       highFindings: latestFindings.filter(
         (finding) =>
           (finding.status === 'open' || finding.status === 'in_progress') &&
@@ -105,14 +126,36 @@ export default function DashboardPage() {
       lastScan: latestAssessment
         ? new Date(latestAssessment.updatedAt).toLocaleDateString()
         : new Date(system.updatedAt).toLocaleDateString(),
+      updatedTimestamp,
       href: `/systems/${encodeURIComponent(system.id)}`,
     };
   });
-  const filteredAudits = recentAudits.filter(
-    (a) =>
-      a.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      a.domain.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+
+  const bandPortfolioCounts: Record<RiskBand, number> = {
+    critical: recentAudits.filter((a) => a.riskBand === 'critical').length,
+    high: recentAudits.filter((a) => a.riskBand === 'high').length,
+    medium: recentAudits.filter((a) => a.riskBand === 'medium').length,
+    low: recentAudits.filter((a) => a.riskBand === 'low').length,
+    not_assessed: recentAudits.filter((a) => a.riskBand === 'not_assessed').length,
+  };
+
+  const filteredAudits = recentAudits
+    .filter((a) => {
+      const matchesSearch =
+        a.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        a.domain.toLowerCase().includes(searchQuery.toLowerCase());
+      const matchesBand = bandFilter === 'all' || a.riskBand === bandFilter;
+      return matchesSearch && matchesBand;
+    })
+    .sort((a, b) => {
+      if (sortBy === 'score_desc') {
+        return (b.riskScore ?? -1) - (a.riskScore ?? -1);
+      }
+      if (sortBy === 'name') {
+        return a.name.localeCompare(b.name);
+      }
+      return b.updatedTimestamp - a.updatedTimestamp;
+    });
 
   return (
     <div className="space-y-8 max-w-[1360px] mx-auto pb-12">
@@ -388,16 +431,59 @@ export default function DashboardPage() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left (2 cols): Recent Audits Table */}
         <div className="lg:col-span-2 bg-white rounded-2xl p-6 border border-[#E8DFD5] shadow-xs space-y-4">
-          <div className="flex items-center justify-between pb-2">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-2">
             <h2 className="font-serif text-2xl font-bold text-[#2A0913]">
               Recent audits
             </h2>
-            <Link
-              href="/systems"
-              className="text-xs font-semibold text-[#4A101D] hover:underline"
+            <div className="flex items-center gap-3">
+              <label className="text-xs text-[#6B5A5F] flex items-center gap-1.5">
+                <span>Sort:</span>
+                <select
+                  aria-label="Sort systems"
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+                  className="rounded-lg border border-[#D5C7B8] bg-white px-2 py-1 text-xs text-[#2A0913]"
+                >
+                  <option value="recent">Last assessed</option>
+                  <option value="score_desc">Highest risk score</option>
+                  <option value="name">System name</option>
+                </select>
+              </label>
+              <Link
+                href="/systems"
+                className="text-xs font-semibold text-[#4A101D] hover:underline"
+              >
+                View all
+              </Link>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-xs" aria-label="Portfolio score band summary">
+            <button
+              type="button"
+              onClick={() => setBandFilter('all')}
+              className={`px-2.5 py-1 rounded-full font-semibold transition ${
+                bandFilter === 'all'
+                  ? 'bg-[#4A101D] text-white'
+                  : 'bg-[#FAF6F0] border border-[#E8DFD5] text-[#6B5A5F]'
+              }`}
             >
-              View all
-            </Link>
+              All ({recentAudits.length})
+            </button>
+            {(['critical', 'high', 'medium', 'low', 'not_assessed'] as const).map((band) => (
+              <button
+                key={band}
+                type="button"
+                onClick={() => setBandFilter(band)}
+                className={`px-2.5 py-1 rounded-full font-semibold transition ${
+                  bandFilter === band
+                    ? 'bg-[#4A101D] text-white'
+                    : 'bg-[#FAF6F0] border border-[#E8DFD5] text-[#6B5A5F]'
+                }`}
+              >
+                {getBandLabel(band)} ({bandPortfolioCounts[band]})
+              </button>
+            ))}
           </div>
 
           <div className="rounded-xl overflow-hidden border border-[#E8DFD5]">
@@ -450,25 +536,21 @@ export default function DashboardPage() {
                       )}
                     </td>
 
-                    {/* Risk Score Pill & Bar */}
+                    {/* Risk Score Pill & Band */}
                     <td className="py-3 px-4">
                       {item.riskScore !== null ? (
                         <div className="flex items-center gap-2">
-                          <span
-                            className={`w-3.5 h-1.5 rounded-full ${
-                              item.riskScore > 60
-                                ? 'bg-[#4A101D]'
-                                : item.riskScore > 40
-                                ? 'bg-[#B07D62]'
-                                : 'bg-[#D4A373]'
-                            }`}
-                          />
                           <span className="font-serif font-bold text-sm text-[#2A0913]">
                             {item.riskScore}
                           </span>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${getBandBadgeClasses(item.riskBand)}`}>
+                            {getBandLabel(item.riskBand)}
+                          </span>
                         </div>
                       ) : (
-                        <span className="text-[#8C7B80] italic">In progress</span>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${getBandBadgeClasses('not_assessed')}`}>
+                          Not assessed
+                        </span>
                       )}
                     </td>
 
