@@ -88,8 +88,121 @@ describe('FullAssessmentRunner', () => {
       'POST /api/assessments/asmt-1/run/explainability',
       'POST /api/assessments/asmt-1/run/governance',
       'POST /api/assessments/asmt-1/score',
+      'PATCH /api/assessments/asmt-1',
     ]);
     expect(calls.some((c) => c.includes('/run/security'))).toBe(false);
+    expect(screen.getByTestId('runner-step-m3-security').textContent).toContain('M3 Mock Security');
+  });
+
+  it('runs controlled mock security scan only when explicitly authorized and completes assessment', async () => {
+    const calls: Array<{ method: string; url: string; body?: unknown }> = [];
+    let secPollCount = 0;
+    const onComplete = vi.fn();
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        const parsedBody = init?.body ? JSON.parse(String(init.body)) : undefined;
+        calls.push({ method, url, body: parsedBody });
+
+        if (method === 'POST' && url.endsWith('/run/data-risk')) {
+          return new Response(
+            JSON.stringify({ data: { jobId: 'job-1', status: 'queued' } }),
+            { status: 202 },
+          );
+        }
+        if (method === 'GET' && url.includes('/run/data-risk?jobId=job-1')) {
+          return new Response(
+            JSON.stringify({ data: { job: { id: 'job-1', status: 'completed', error: null }, findings: [] } }),
+            { status: 200 },
+          );
+        }
+        if (method === 'POST' && url.endsWith('/run/security')) {
+          return new Response(
+            JSON.stringify({ data: { scanId: 'scan-1', status: 'queued' } }),
+            { status: 202 },
+          );
+        }
+        if (method === 'GET' && url.includes('/run/security?scanId=scan-1')) {
+          secPollCount += 1;
+          const status = secPollCount === 1 ? 'running' : 'completed';
+          return new Response(
+            JSON.stringify({ data: { scan: { id: 'scan-1', status, error: null } } }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ data: {} }), { status: 200 });
+      }),
+    );
+
+    render(
+      <FullAssessmentRunner
+        assessmentId="asmt-1"
+        runDataRisk
+        runSecurity
+        runGovernance
+        onComplete={onComplete}
+        pollIntervalMs={5}
+        pollTimeoutMs={2000}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: /Run full assessment/i }));
+
+    await waitFor(() => {
+      expect(onComplete).toHaveBeenCalledTimes(1);
+    });
+
+    const secPost = calls.find((c) => c.method === 'POST' && c.url.endsWith('/run/security'));
+    expect(secPost?.body).toEqual({
+      authorized: true,
+      useMockTarget: true,
+    });
+    const patchCall = calls.find((c) => c.method === 'PATCH' && c.url.endsWith('/assessments/asmt-1'));
+    expect(patchCall?.body).toEqual({ status: 'completed' });
+  });
+
+  it('does not mark assessment completed when scoring fails', async () => {
+    const calls: string[] = [];
+    const onComplete = vi.fn();
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        calls.push(`${method} ${url}`);
+        if (method === 'POST' && url.endsWith('/score')) {
+          return new Response(
+            JSON.stringify({ error: { message: 'Unable to compute assessment score.' } }),
+            { status: 503 },
+          );
+        }
+        return new Response(JSON.stringify({ data: {} }), { status: 200 });
+      }),
+    );
+
+    render(
+      <FullAssessmentRunner
+        assessmentId="asmt-1"
+        runDataRisk={false}
+        runSecurity={false}
+        runGovernance={false}
+        onComplete={onComplete}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Run full assessment/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('Unable to compute assessment score');
+    });
+
+    expect(onComplete).not.toHaveBeenCalled();
+    expect(calls.some((c) => c.startsWith('PATCH '))).toBe(false);
   });
 
   it('stops on M2 failure and does not invoke M3, M4, or score', async () => {
@@ -270,5 +383,141 @@ describe('FullAssessmentRunner', () => {
     expect(screen.getByTestId('score-coverage').textContent).toBe('75% coverage');
     expect(screen.getByText('Security: Not assessed')).toBeDefined();
     expect(screen.getByText('Explainability: Assessed')).toBeDefined();
+  });
+
+  it('shows progress bar, retry action on failure, and recovers on retry', async () => {
+    let dataRiskAttempts = 0;
+    const onComplete = vi.fn();
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+
+        if (method === 'POST' && url.endsWith('/run/data-risk')) {
+          dataRiskAttempts += 1;
+          if (dataRiskAttempts === 1) {
+            return new Response(
+              JSON.stringify({ error: { message: 'Temporary ML service error' } }),
+              { status: 503 },
+            );
+          }
+          return new Response(
+            JSON.stringify({ data: { jobId: 'job-retry', status: 'queued' } }),
+            { status: 202 },
+          );
+        }
+
+        if (method === 'GET' && url.includes('/run/data-risk?jobId=job-retry')) {
+          return new Response(
+            JSON.stringify({ data: { job: { id: 'job-retry', status: 'completed', error: null }, findings: [] } }),
+            { status: 200 },
+          );
+        }
+
+        if (method === 'POST' && url.endsWith('/run/explainability')) {
+          return new Response(JSON.stringify({ data: { findings: [] } }), { status: 200 });
+        }
+
+        if (method === 'POST' && url.endsWith('/run/governance')) {
+          return new Response(JSON.stringify({ data: { findings: [] } }), { status: 200 });
+        }
+
+        if (method === 'POST' && url.endsWith('/score')) {
+          return new Response(
+            JSON.stringify({ data: { snapshot: { id: 'snap-retry', overall: 15, band: 'Low' } } }),
+            { status: 201 },
+          );
+        }
+
+        if (method === 'PATCH' && url.endsWith('/assessments/asmt-1')) {
+          return new Response(JSON.stringify({ data: { id: 'asmt-1', status: 'completed' } }), {
+            status: 200,
+          });
+        }
+
+        return new Response('Not Found', { status: 404 });
+      }),
+    );
+
+    render(
+      <FullAssessmentRunner
+        assessmentId="asmt-1"
+        runDataRisk
+        runSecurity
+        runGovernance
+        onComplete={onComplete}
+        pollIntervalMs={5}
+        pollTimeoutMs={1000}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Run full assessment/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('Temporary ML service error');
+    });
+
+    const retryBtn = screen.getByRole('button', { name: 'Retry' });
+    fireEvent.click(retryBtn);
+
+    await waitFor(() => {
+      expect(onComplete).toHaveBeenCalledTimes(1);
+    });
+
+    const progressBar = screen.getByRole('progressbar');
+    expect(progressBar.getAttribute('aria-valuenow')).toBe('100');
+  });
+
+  it('stops on M3 mock security failure without calling M4 or scoring', async () => {
+    const calls: string[] = [];
+    const onComplete = vi.fn();
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        calls.push(`${method} ${url}`);
+
+        if (method === 'POST' && url.endsWith('/run/explainability')) {
+          return new Response(JSON.stringify({ data: { findings: [] } }), { status: 200 });
+        }
+
+        if (method === 'POST' && url.endsWith('/run/security')) {
+          return new Response(
+            JSON.stringify({ error: { message: 'Security scanner unavailable' } }),
+            { status: 503 },
+          );
+        }
+
+        return new Response('Not Found', { status: 404 });
+      }),
+    );
+
+    render(
+      <FullAssessmentRunner
+        assessmentId="asmt-1"
+        runDataRisk={false}
+        runSecurity
+        runGovernance
+        onComplete={onComplete}
+        pollIntervalMs={5}
+        pollTimeoutMs={1000}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: /Run full assessment/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('Security scanner unavailable');
+    });
+
+    expect(onComplete).not.toHaveBeenCalled();
+    expect(calls.some((c) => c.includes('/run/governance'))).toBe(false);
+    expect(calls.some((c) => c.endsWith('/score'))).toBe(false);
+    expect(calls.some((c) => c.startsWith('PATCH '))).toBe(false);
   });
 });

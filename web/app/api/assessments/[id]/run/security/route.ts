@@ -14,6 +14,7 @@ import {
 import type { SecurityScanResult, SecurityTestResult } from '@/lib/types/m3';
 import type { Finding } from '@/lib/types/finding';
 import {
+  getDemoAuditActor,
   getDemoUser,
   notFoundResponse,
   demoAssessmentAccess,
@@ -61,7 +62,6 @@ const securityScanResponseSchema = z.object({
 
 const startRequestSchema = z.object({
   authorized: z.literal(true),
-  authorizedBy: z.string().trim().min(2).max(120),
   useMockTarget: z.boolean(),
 });
 
@@ -325,7 +325,7 @@ export async function POST(
   const parsed = startRequestSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: { message: 'Confirm authorization and provide the authorizing user name.' } },
+      { error: { message: 'Confirm authorization before running a security scan.' } },
       { status: 400 },
     );
   }
@@ -396,11 +396,12 @@ export async function POST(
 
   const now = new Date();
   const scanId = randomUUID();
+  const serverAuthorizedBy = getDemoAuditActor(user);
   const initialScan: SecurityScanResult = {
     id: scanId,
     assessmentId,
     status: 'queued',
-    authorizedBy: parsed.data.authorizedBy,
+    authorizedBy: serverAuthorizedBy,
     authorizedAt: now.toISOString(),
     targetType,
     error: null,
@@ -418,7 +419,7 @@ export async function POST(
         id: scanId,
         assessmentId,
         status: 'queued',
-        authorizedBy: parsed.data.authorizedBy,
+        authorizedBy: serverAuthorizedBy,
         authorizedAt: now,
         targetType,
       },

@@ -3,6 +3,8 @@
 import React, { useState } from 'react';
 import { ArrowUpRight, CheckCircle2 } from 'lucide-react';
 import { DOMAIN_LABELS, prioritiseActions } from '@/lib/scoring/priority';
+import { extractApiErrorMessage } from '@/lib/apiError';
+import { ErrorToast } from '@/components/ui/ErrorToast';
 import type { Finding, FindingStatus } from '@/lib/types/finding';
 
 interface PriorityActionsProps {
@@ -45,10 +47,8 @@ export default function PriorityActions({
         },
       );
       if (!response.ok) {
-        const body = (await response.json().catch(() => null)) as
-          | { error?: { message?: string } }
-          | null;
-        throw new Error(body?.error?.message ?? 'Unable to update finding status.');
+        const body = await response.json().catch(() => null);
+        throw new Error(extractApiErrorMessage(body, 'Unable to update finding status.'));
       }
       onFindingUpdated?.();
     } catch (err: unknown) {
@@ -84,11 +84,11 @@ export default function PriorityActions({
         )}
       </div>
 
-      {statusError && (
-        <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
-          {statusError}
-        </p>
-      )}
+      <ErrorToast
+        message={statusError}
+        variant="error"
+        onDismiss={() => setStatusError(null)}
+      />
 
       {actions.length === 0 ? (
         <div className="py-8 text-center space-y-2 border border-dashed border-[#E8DFD5] rounded-xl">
