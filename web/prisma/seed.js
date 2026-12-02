@@ -1,8 +1,65 @@
 async function main() {
   const { PrismaClient } = await import('@prisma/client');
+  const { readFile } = await import('node:fs/promises');
+  const path = await import('node:path');
   const prisma = new PrismaClient();
 
   try {
+  const catalogFiles = [
+    'nist_ai_rmf.json',
+    'iso_42001.json',
+    'owasp_llm.json',
+    'mitre_atlas.json',
+  ];
+
+  for (const filename of catalogFiles) {
+    const catalogPath = path.join(process.cwd(), 'data', 'controls', filename);
+    const catalog = JSON.parse(await readFile(catalogPath, 'utf8'));
+    if (
+      typeof catalog.framework !== 'string' ||
+      typeof catalog.catalogVersion !== 'string' ||
+      !Array.isArray(catalog.controls)
+    ) {
+      throw new Error(`Invalid control catalog format: ${filename}`);
+    }
+
+    for (const control of catalog.controls) {
+      if (
+        typeof control.controlId !== 'string' ||
+        control.framework !== catalog.framework ||
+        typeof control.title !== 'string' ||
+        typeof control.description !== 'string' ||
+        typeof control.category !== 'string' ||
+        !Array.isArray(control.tags)
+      ) {
+        throw new Error(`Invalid control in catalog: ${filename}`);
+      }
+
+      const data = {
+        title: control.title,
+        description: control.description,
+        category: control.category,
+        tags: control.tags,
+        catalogVersion: catalog.catalogVersion,
+        verificationNote: control.todoVerify ?? null,
+      };
+      await prisma.control.upsert({
+        where: {
+          framework_controlId: {
+            framework: control.framework,
+            controlId: control.controlId,
+          },
+        },
+        update: data,
+        create: {
+          framework: control.framework,
+          controlId: control.controlId,
+          ...data,
+        },
+      });
+    }
+  }
+
   const existingSystem = await prisma.aiSystem.findFirst({
     where: { name: 'HR Recruitment AI' },
   });
@@ -75,7 +132,7 @@ async function main() {
     },
   });
 
-  console.log('Seeded HR Recruitment AI example');
+  console.log('Seeded governance control catalogs and HR Recruitment AI example');
   } finally {
     await prisma.$disconnect();
   }
