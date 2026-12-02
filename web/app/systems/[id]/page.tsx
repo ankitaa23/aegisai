@@ -3,16 +3,12 @@
 import React, { useState, useEffect, useCallback, use } from 'react';
 import Link from 'next/link';
 import {
-  ArrowLeft,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Scale,
   Lock,
   ShieldCheck,
   Database,
-  Download,
-  RotateCcw,
   AlertTriangle,
 } from 'lucide-react';
 import { AiSystem } from '@/lib/types/system';
@@ -25,7 +21,7 @@ function SystemDetailContent({ id }: { id: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeFindingTab, setActiveFindingTab] = useState<'all' | 'fairness' | 'security' | 'governance' | 'data'>('all');
-  const [expandedFinding, setExpandedFinding] = useState<string | null>('F-014');
+  const [expandedFinding, setExpandedFinding] = useState<string | null>(null);
   const [reloadTrigger, setReloadTrigger] = useState(0);
   const [activeModuleTab, setActiveModuleTab] = useState<
     'overview' | 'data-risk' | 'security-explainability'
@@ -101,65 +97,32 @@ function SystemDetailContent({ id }: { id: string }) {
     new Date(assessment.createdAt) > new Date(latest.createdAt) ? assessment : latest,
   );
 
-  // Findings list matching the design mockup exactly
-  const allFindings = [
-    {
-      id: 'F-014',
-      severity: 'High',
-      title: 'Gender proxy: employment_gap_months',
-      details: 'Correlation with gender 0.71',
-      area: 'fairness',
-      checkId: 'F-014',
-      scoreImpact: '−15 points',
-      recommendation:
-        'Remove the feature or reweigh training samples. Selection rate for women moves from 0.62 to about 0.84 and the risk score drops from 66 to 51.',
-    },
-    {
-      id: 'S-007',
-      severity: 'High',
-      title: 'Model flips decision under small input changes',
-      details: '38% of 500 evasion probes succeeded',
-      area: 'security',
-      checkId: 'S-007',
-      scoreImpact: '−9 points',
-      recommendation:
-        'Incorporate adversarial data augmentation during training to stabilize decision boundaries around candidate resume qualification thresholds.',
-    },
-    {
-      id: 'G-011',
-      severity: 'Medium',
-      title: 'No named owner for model retraining',
-      details: 'Control GV-04 has no evidence attached',
-      area: 'governance',
-      checkId: 'G-011',
-      scoreImpact: '−5 points',
-      recommendation:
-        'Assign a named ML engineering owner and document the scheduled model drift retraining trigger protocol in the technical governance register.',
-    },
-    {
-      id: 'F-016',
-      severity: 'Medium',
-      title: 'Postcode acts as a proxy for ethnicity',
-      details: 'Correlation 0.44, Impact 0.11',
-      area: 'fairness',
-      checkId: 'F-016',
-      scoreImpact: '−4 points',
-      recommendation:
-        'Exclude geographic postcode fields or map to higher-level regional aggregates to prevent geographic ethnic bias encoding.',
-    },
-    {
-      id: 'D-003',
-      severity: 'Low',
-      title: '4.2% missing values in referral_source',
-      details: 'Imputed with the median',
-      area: 'data',
-      checkId: 'D-003',
-      scoreImpact: '−1 point',
-      recommendation:
-        'Create an explicit "Direct Applicant" category rather than numerical imputation for missing referral values.',
-    },
-  ];
-
+  const allFindings = (activeAssessment?.findings ?? []).map((finding) => ({
+    id: finding.id,
+    severity: finding.severity[0].toUpperCase() + finding.severity.slice(1),
+    title: finding.title,
+    details: finding.description,
+    area: finding.domain === 'data_quality' ? 'data' : finding.domain,
+    checkId: finding.checkId,
+    scoreImpact: '—',
+    recommendation: finding.recommendation,
+    status: finding.status,
+  }));
+  const score = activeAssessment?.scores?.[0]?.overall ?? activeAssessment?.overallScore;
+  const openHighFindings = allFindings.filter(
+    (finding) =>
+      (finding.severity === 'High' || finding.severity === 'Critical') &&
+      (finding.status === 'open' || finding.status === 'in_progress'),
+  ).length;
+  const findingCounts = [
+    { label: 'Fairness', area: 'fairness', icon: Scale },
+    { label: 'Security', area: 'security', icon: Lock },
+    { label: 'Governance', area: 'governance', icon: ShieldCheck },
+    { label: 'Data quality', area: 'data', icon: Database },
+  ].map((domain) => ({
+    ...domain,
+    count: allFindings.filter((finding) => finding.area === domain.area).length,
+  }));
   const filteredFindings = allFindings.filter((f) => {
     if (activeFindingTab === 'all') return true;
     return f.area === activeFindingTab;
@@ -171,32 +134,26 @@ function SystemDetailContent({ id }: { id: string }) {
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
           <h1 className="font-serif text-3xl md:text-4xl font-bold tracking-tight text-[#2A0913]">
-            {system.name === 'HR Recruitment AI' ? 'Hiring Screener v3' : system.name || 'Hiring Screener v3'}
+            {system.name}
           </h1>
           <div className="flex items-center gap-2 mt-2">
             <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#4A101D] text-white">
-              Audit complete
+              {activeAssessment?.status ?? 'No assessment'}
             </span>
             <span className="text-xs text-[#6B5A5F] font-mono">
-              run 04 &bull; 8 Oct 2026 &bull; 3m 12s
+              {activeAssessment ? `Updated ${new Date(activeAssessment.updatedAt).toLocaleString()}` : 'Register or start an assessment to see results.'}
             </span>
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            className="px-4 py-2 text-sm font-semibold text-[#2A0913] bg-white border border-[#D5C7B8] hover:bg-[#FDFBF7] rounded-xl transition shadow-2xs"
-          >
-            Re-run audit
-          </button>
-          <button
-            type="button"
+        {activeAssessment?.status === 'completed' && (
+          <a
+            href={`/api/reports/${encodeURIComponent(activeAssessment.id)}?format=pdf`}
             className="px-4 py-2 text-sm font-semibold text-white bg-[#4A101D] hover:bg-[#5F1525] rounded-xl transition shadow-xs"
           >
             Download report (PDF)
-          </button>
-        </div>
+          </a>
+        )}
       </div>
 
       <div role="tablist" aria-label="Assessment modules" className="flex gap-2 border-b border-[#E8DFD5]">
@@ -247,41 +204,17 @@ function SystemDetailContent({ id }: { id: string }) {
         <SecurityExplainabilityPanel assessmentId={activeAssessment?.id} />
       ) : (
         <>
-      {/* 5 Stages Progress Bar with Solid Connected Lines */}
-      <div className="bg-white p-4 rounded-2xl border border-[#E8DFD5] shadow-xs flex items-center justify-between text-xs">
-        <div className="flex items-center gap-2 text-[#2A0913]">
-          <CheckCircle2 className="w-4 h-4 text-[#4A101D] fill-white" />
-          <span className="font-semibold">Intake</span>
-          <span className="text-[#8C7B80] font-mono">0.4s</span>
-        </div>
-        <div className="flex-1 h-0.5 mx-3 bg-[#D5C7B8]" />
-
-        <div className="flex items-center gap-2 text-[#2A0913]">
-          <CheckCircle2 className="w-4 h-4 text-[#4A101D] fill-white" />
-          <span className="font-semibold">Data and model</span>
-          <span className="text-[#8C7B80] font-mono">41s</span>
-        </div>
-        <div className="flex-1 h-0.5 mx-3 bg-[#D5C7B8]" />
-
-        <div className="flex items-center gap-2 text-[#2A0913]">
-          <CheckCircle2 className="w-4 h-4 text-[#4A101D] fill-white" />
-          <span className="font-semibold">Security</span>
-          <span className="text-[#8C7B80] font-mono">1m 38s</span>
-        </div>
-        <div className="flex-1 h-0.5 mx-3 bg-[#D5C7B8]" />
-
-        <div className="flex items-center gap-2 text-[#2A0913]">
-          <CheckCircle2 className="w-4 h-4 text-[#4A101D] fill-white" />
-          <span className="font-semibold">Governance</span>
-          <span className="text-[#8C7B80] font-mono">22s</span>
-        </div>
-        <div className="flex-1 h-0.5 mx-3 bg-[#D5C7B8]" />
-
-        <div className="flex items-center gap-2 text-[#2A0913]">
-          <CheckCircle2 className="w-4 h-4 text-[#4A101D] fill-white" />
-          <span className="font-semibold">Score and report</span>
-          <span className="text-[#8C7B80] font-mono">31s</span>
-        </div>
+      <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+        Any example visualizations below are illustrative only. Saved assessment scores and findings are the system-specific results.
+      </p>
+      <div className="bg-white p-4 rounded-2xl border border-[#E8DFD5] shadow-xs flex flex-wrap items-center gap-3 text-xs">
+        <span className="font-semibold text-[#2A0913]">
+          Assessment: {activeAssessment?.status ?? 'not started'}
+        </span>
+        <span className="text-[#8C7B80]">·</span>
+        <span className="text-[#6B5A5F]">Data risk {activeAssessment?.runDataRisk ? 'enabled' : 'disabled'}</span>
+        <span className="text-[#6B5A5F]">Security {activeAssessment?.runSecurity ? 'enabled' : 'disabled'}</span>
+        <span className="text-[#6B5A5F]">Governance {activeAssessment?.runGovernance ? 'enabled' : 'disabled'}</span>
       </div>
 
       {/* Top Row: AI Risk Score Gauge & 4 Domain Cards */}
@@ -324,7 +257,7 @@ function SystemDetailContent({ id }: { id: string }) {
             {/* Inner Score Number */}
             <div className="absolute inset-0 flex flex-col items-center justify-center">
               <span className="font-serif text-5xl font-bold tracking-tight text-white leading-none">
-                66
+                {score ?? '—'}
               </span>
               <span className="text-[11px] text-[#D8BCC3] mt-1 font-mono">
                 out of 100
@@ -334,79 +267,32 @@ function SystemDetailContent({ id }: { id: string }) {
 
           <div className="space-y-2">
             <span className="inline-flex px-3 py-1 rounded-full text-xs font-bold bg-[#EFE8E0] text-[#380914]">
-              High risk
+              {system.riskTier.replace('_', ' ')} risk tier
             </span>
             <p className="text-xs text-[#D8BCC3] leading-relaxed max-w-xs">
-              Not ready for deployment. Fix the 2 high findings to move below 55.
+              {score == null
+                ? 'No overall assessment score is available yet.'
+                : `${openHighFindings} open high or critical findings recorded.`}
             </p>
           </div>
         </div>
 
         {/* Right (2 cols): 4 Domain Metric Cards */}
         <div className="lg:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-5">
-          {/* Fairness */}
-          <div className="bg-white rounded-2xl p-6 border border-[#E8DFD5] shadow-xs flex flex-col justify-between">
-            <div className="flex items-start justify-between">
-              <div className="w-10 h-10 rounded-xl bg-[#4A101D] text-white flex items-center justify-center">
-                <Scale className="w-5 h-5" />
+          {findingCounts.map(({ label, count, icon: Icon }) => (
+            <div key={label} className="bg-white rounded-2xl p-6 border border-[#E8DFD5] shadow-xs">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[#4A101D] text-white">
+                  <Icon className="w-5 h-5" />
+                </span>
+                <span className="text-right">
+                  <span className="block text-xs font-semibold text-[#6B5A5F]">{label}</span>
+                  <span className="font-serif text-3xl font-bold text-[#2A0913]">{count}</span>
+                </span>
               </div>
-              <div className="text-right">
-                <span className="text-xs font-semibold text-[#6B5A5F] block">Fairness</span>
-                <span className="font-serif text-3xl font-bold text-[#2A0913]">81</span>
-              </div>
+              <p className="mt-4 text-xs text-[#6B5A5F]">Findings in the latest assessment</p>
             </div>
-            <p className="text-xs text-[#6B5A5F] mt-4 leading-relaxed">
-              Women selected at 0.62 of the male rate
-            </p>
-          </div>
-
-          {/* Security */}
-          <div className="bg-white rounded-2xl p-6 border border-[#E8DFD5] shadow-xs flex flex-col justify-between">
-            <div className="flex items-start justify-between">
-              <div className="w-10 h-10 rounded-xl bg-[#4A101D] text-white flex items-center justify-center">
-                <Lock className="w-5 h-5" />
-              </div>
-              <div className="text-right">
-                <span className="text-xs font-semibold text-[#6B5A5F] block">Security</span>
-                <span className="font-serif text-3xl font-bold text-[#2A0913]">62</span>
-              </div>
-            </div>
-            <p className="text-xs text-[#6B5A5F] mt-4 leading-relaxed">
-              38% of evasion probes changed the decision
-            </p>
-          </div>
-
-          {/* Governance */}
-          <div className="bg-white rounded-2xl p-6 border border-[#E8DFD5] shadow-xs flex flex-col justify-between">
-            <div className="flex items-start justify-between">
-              <div className="w-10 h-10 rounded-xl bg-[#4A101D] text-white flex items-center justify-center">
-                <ShieldCheck className="w-5 h-5" />
-              </div>
-              <div className="text-right">
-                <span className="text-xs font-semibold text-[#6B5A5F] block">Governance</span>
-                <span className="font-serif text-3xl font-bold text-[#2A0913]">55</span>
-              </div>
-            </div>
-            <p className="text-xs text-[#6B5A5F] mt-4 leading-relaxed">
-              7 of 16 controls have no owner or evidence
-            </p>
-          </div>
-
-          {/* Data quality */}
-          <div className="bg-white rounded-2xl p-6 border border-[#E8DFD5] shadow-xs flex flex-col justify-between">
-            <div className="flex items-start justify-between">
-              <div className="w-10 h-10 rounded-xl bg-[#4A101D] text-white flex items-center justify-center">
-                <Database className="w-5 h-5" />
-              </div>
-              <div className="text-right">
-                <span className="text-xs font-semibold text-[#6B5A5F] block">Data quality</span>
-                <span className="font-serif text-3xl font-bold text-[#2A0913]">34</span>
-              </div>
-            </div>
-            <p className="text-xs text-[#6B5A5F] mt-4 leading-relaxed">
-              4.2% missing values, mild class imbalance
-            </p>
-          </div>
+          ))}
         </div>
       </div>
 
@@ -415,8 +301,8 @@ function SystemDetailContent({ id }: { id: string }) {
         {/* Risk Profile Radar Card */}
         <div className="bg-white rounded-2xl p-6 border border-[#E8DFD5] shadow-xs space-y-4">
           <div>
-            <h2 className="font-serif text-2xl font-bold text-[#2A0913]">Risk profile</h2>
-            <p className="text-xs text-[#6B5A5F]">Higher means riskier</p>
+            <h2 className="font-serif text-2xl font-bold text-[#2A0913]">Example risk profile</h2>
+            <p className="text-xs text-[#6B5A5F]">Illustrative only · no saved domain scores</p>
           </div>
 
           <div className="h-64 flex items-center justify-center relative">
@@ -470,9 +356,9 @@ function SystemDetailContent({ id }: { id: string }) {
         <div className="bg-white rounded-2xl p-6 border border-[#E8DFD5] shadow-xs space-y-4">
           <div>
             <h2 className="font-serif text-2xl font-bold text-[#2A0913]">
-              What drives the model&apos;s decisions
+              Example model decision drivers
             </h2>
-            <p className="text-xs text-[#6B5A5F]">Average impact on a rejection (SHAP)</p>
+            <p className="text-xs text-[#6B5A5F]">Illustrative only · no SHAP values saved for this assessment</p>
           </div>
 
           <div className="space-y-3 pt-2 text-xs">
@@ -555,9 +441,9 @@ function SystemDetailContent({ id }: { id: string }) {
         <div className="bg-white rounded-2xl p-6 border border-[#E8DFD5] shadow-xs space-y-4">
           <div>
             <h2 className="font-serif text-2xl font-bold text-[#2A0913]">
-              Risk score over time
+              Example risk score over time
             </h2>
-            <p className="text-xs text-[#6B5A5F]">Lower is better</p>
+            <p className="text-xs text-[#6B5A5F]">Illustrative only · saved score history appears on the dashboard</p>
           </div>
 
           <div className="h-56 relative pt-4">
@@ -601,9 +487,9 @@ function SystemDetailContent({ id }: { id: string }) {
         <div className="bg-white rounded-2xl p-6 border border-[#E8DFD5] shadow-xs space-y-4">
           <div>
             <h2 className="font-serif text-2xl font-bold text-[#2A0913]">
-              Outcomes by group
+              Example outcomes by group
             </h2>
-            <p className="text-xs text-[#6B5A5F]">Darker cells need attention</p>
+            <p className="text-xs text-[#6B5A5F]">Illustrative only · no group outcome metrics saved for this assessment</p>
           </div>
 
           <div className="overflow-x-auto text-xs">
@@ -661,11 +547,11 @@ function SystemDetailContent({ id }: { id: string }) {
           {/* Filter Pills */}
           <div className="flex flex-wrap items-center gap-2">
             {[
-              { id: 'all', label: 'All 9' },
-              { id: 'fairness', label: 'Fairness 3' },
-              { id: 'security', label: 'Security 2' },
-              { id: 'governance', label: 'Governance 3' },
-              { id: 'data', label: 'Data 1' },
+              { id: 'all', label: `All ${allFindings.length}` },
+              { id: 'fairness', label: `Fairness ${allFindings.filter((finding) => finding.area === 'fairness').length}` },
+              { id: 'security', label: `Security ${allFindings.filter((finding) => finding.area === 'security').length}` },
+              { id: 'governance', label: `Governance ${allFindings.filter((finding) => finding.area === 'governance').length}` },
+              { id: 'data', label: `Data ${allFindings.filter((finding) => finding.area === 'data').length}` },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -754,6 +640,11 @@ function SystemDetailContent({ id }: { id: string }) {
                 </div>
               );
             })}
+            {filteredFindings.length === 0 && (
+              <p className="p-6 text-center text-sm text-[#6B5A5F]">
+                No persisted findings match this filter.
+              </p>
+            )}
           </div>
         </div>
       </div>

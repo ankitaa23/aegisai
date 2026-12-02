@@ -2,7 +2,7 @@ import { access, readFile } from 'fs/promises';
 import path from 'path';
 import { prisma } from '@/lib/prisma';
 import { dbStore } from '@/lib/store';
-import { LocalStorageProvider } from '@/lib/storage';
+import { getStorageRoot, LocalStorageProvider } from '@/lib/storage';
 import { z } from 'zod';
 
 export interface M3Artifact {
@@ -21,7 +21,7 @@ export interface M3Assessment {
   llmConfig: unknown;
 }
 
-const storage = new LocalStorageProvider(path.join(process.cwd(), 'storage'));
+const storage = new LocalStorageProvider();
 const MAX_DATASET_BYTES = 100 * 1024 * 1024;
 const registeredLlmConfigSchema = z.object({
   endpointUrl: z.string().trim().min(1),
@@ -99,7 +99,7 @@ export async function loadM3Assessment(assessmentId: string): Promise<M3Assessme
 
 export async function readM3Artifact(artifact: M3Artifact): Promise<Buffer> {
   const resolved = path.resolve(artifact.storageKey);
-  const storageRoot = `${path.resolve(process.cwd(), 'storage')}${path.sep}`;
+  const storageRoot = `${getStorageRoot()}${path.sep}`;
   if (resolved.startsWith(storageRoot)) {
     return storage.getFile(resolved);
   }
@@ -122,7 +122,7 @@ export function assertM3DatasetSize(dataset: Buffer) {
 
 export async function getM3ModelPath(artifact: M3Artifact): Promise<string> {
   const resolved = path.resolve(artifact.storageKey);
-  const storageRoot = `${path.resolve(process.cwd(), 'storage')}${path.sep}`;
+  const storageRoot = `${getStorageRoot()}${path.sep}`;
   if (resolved.startsWith(storageRoot)) {
     await access(resolved);
     return resolved;

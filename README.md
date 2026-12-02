@@ -27,11 +27,19 @@ cp .env.example .env
 cp .env.example web/.env
 ```
 
+Configure Google OAuth in `web/.env` before signing in. Create an OAuth 2.0
+Web application client in Google Cloud Console and add
+`http://localhost:3000/api/auth/callback/google` as an authorized redirect URI.
+Set `AUTH_SECRET`, `AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET`, and `AUTH_URL` using
+server-side values; do not expose credentials through `NEXT_PUBLIC_` variables.
+See [Google authentication and ownership](docs/google-auth-and-ownership.md)
+for production setup and migration requirements.
+
 ### 3. Web UI (Next.js)
 ```bash
 cd web
 npm install
-npx prisma db push
+npx prisma migrate deploy
 npm run dev
 ```
 
@@ -60,4 +68,4 @@ uvicorn app.main:app --reload
 | M2 | Data & Model Risk | Completed ([Docs](docs/modules/M2_data_model_risk.md)) |
 | M3 | Security & Explainability | Completed ([Docs](docs/modules/M3_security_explainability.md)) |
 | M4 | Governance Mapping | Skeleton |
-| M5 | Scoring/Dashboard/Reporting | Skeleton |
+| M5 | Scoring/Dashboard/Reporting | Partial (owner-scoped reports and exports) |

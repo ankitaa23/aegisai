@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
+import { dbStore } from '@/lib/store';
 import { maskLlmConfig } from '@/lib/m1-validation';
 import { getSuggestedRiskTier } from '@/lib/risk-tier';
 import { z } from 'zod';
@@ -26,9 +27,13 @@ const updateSystemSchema = z.object({
   llmConfig: z.record(z.string(), z.json()).nullable().optional(),
 }).strict();
 
-function serializeSystem<T extends { llmConfig?: unknown }>(system: T) {
+function serializeSystem<
+  T extends { llmConfig?: unknown; createdByUserId?: string | null },
+>(system: T) {
+  const { createdByUserId: _createdByUserId, ...publicSystem } = system;
+  void _createdByUserId;
   return {
-    ...system,
+    ...publicSystem,
     llmConfig: system.llmConfig ? maskLlmConfig(system.llmConfig) : undefined,
   };
 }
@@ -42,18 +47,45 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
     const accessError = await ownedSystemAccess(user.id, id);
     if (accessError) return accessError;
 
-    const system = await prisma.aiSystem.findUnique({
-      where: { id, createdByUserId: user.id },
-      include: {
-        assessments: {
-          include: {
-            artifacts: true,
+    try {
+      const system = await prisma.aiSystem.findUnique({
+        where: { id, createdByUserId: user.id },
+        include: {
+          assessments: {
+            include: {
+              artifacts: true,
+              findings: true,
+              scores: { orderBy: { createdAt: 'desc' } },
+            },
+            orderBy: { createdAt: 'desc' },
           },
         },
-      },
+      });
+      if (!system) return notFoundResponse('System');
+      return NextResponse.json({ data: serializeSystem(system) });
+    } catch (error) {
+      console.warn('PostgreSQL unavailable; checking the owned in-memory system store.', error);
+    }
+
+    const memorySystem = dbStore.systems.get(id);
+    if (!memorySystem || memorySystem.createdByUserId !== user.id) {
+      return notFoundResponse('System');
+    }
+    const assessments = Array.from(dbStore.assessments.values())
+      .filter((assessment) => assessment.systemId === id)
+      .map((assessment) => ({
+        ...assessment,
+        findings: Array.from(dbStore.findings.values()).filter(
+          (finding) => finding.assessmentId === assessment.id,
+        ),
+      }));
+    return NextResponse.json({
+      data: serializeSystem({
+        ...memorySystem,
+        assessments,
+        artifacts: assessments.flatMap((assessment) => assessment.artifacts ?? []),
+      }),
     });
-    if (!system) return notFoundResponse('System');
-    return NextResponse.json({ data: serializeSystem(system) });
   } catch (error) {
     console.error('Unable to retrieve owned AI system.', error);
     return NextResponse.json(

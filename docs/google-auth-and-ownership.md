@@ -30,7 +30,12 @@ Individual ownership is enforced in API handlers and Prisma queries. Unauthentic
 
 ## Database migration
 
-The additive migration is `web/prisma/migrations/20261201000000_google_auth_ownership/migration.sql`. It creates the Auth.js adapter tables and adds a nullable owner foreign key to `AiSystem`. Existing systems, assessments, artifacts, and other assessment data are retained and are not assigned to a user automatically.
+The migration history contains:
+
+- `web/prisma/migrations/20261201000000_google_auth_ownership/migration.sql`, which creates the Auth.js adapter tables and adds a nullable owner foreign key to `AiSystem`.
+- `web/prisma/migrations/20261202093800_user_settings/migration.sql`, which adds only the per-user `UserSettings` table, its unique `userId` index, and its cascading foreign key to `User`.
+
+Both migrations are additive. Existing systems, assessments, artifacts, and other assessment data are retained and are not assigned to a user automatically.
 
 Before deploying:
 
@@ -38,7 +43,7 @@ Before deploying:
 2. Inspect the migration SQL and confirm the target database is not production.
 3. If the target database has no Prisma migration history (as with the repository's existing schema), establish and verify a baseline for its current schema before adopting this migration history. Do not mark the ownership migration as applied before the SQL has actually run.
 4. Apply migrations with `cd web && npx prisma migrate deploy`, then generate the client with `cd web && npx prisma generate`.
-5. Verify existing row counts and relationships and confirm legacy systems still have `createdByUserId IS NULL`.
+5. Apply the ownership migration before the user-settings migration. Verify existing row counts and relationships and confirm legacy systems still have `createdByUserId IS NULL`.
 
 Do not use `prisma migrate reset` on any existing database.
 
@@ -67,11 +72,13 @@ Do not expose this operation as a public API. If the verified row count is not e
 - Assessment detail/update and artifact listing/upload/retrieval/deletion traverse the assessment's parent system in the ownership predicate.
 - The `owner` text field can still describe a responsible team/person but is not accepted as authentication or authorization.
 - Client-supplied user IDs are rejected by strict request schemas or ignored; system creation always sets `createdByUserId` from the server session.
-- There are no reports/findings API handlers in the current repository. Any future data-backed endpoints must enforce access through the parent assessment's system before returning or mutating rows.
+- `GET /api/reports` lists completed assessments only through systems owned by the authenticated user. `GET /api/reports/[id]` applies the same parent-system ownership predicate before returning JSON or PDF exports. Local-memory fallback results are filtered by the owner on the parent system as well.
+- `GET /api/settings` and `PUT /api/settings` address settings by the session user ID; clients cannot select another user. Settings defaults are created on first read. Workspace settings/member/invitation schema models are retained for compatibility but are not used to provide shared access.
+- API keys and invitations are not enabled. The settings UI does not expose a generated key or offer invitation controls.
 
 ## M1, M2, and M3 compatibility
 
-System registration and assessment/artifact data shapes remain available for the existing M1/M2 workflows, but those workflows now require a signed-in owner. Existing database records are not deleted. Protected handlers verify ownership against PostgreSQL before returning or mutating a resource. Some existing M1/M2/M3 handlers still contain their prior process-wide in-memory fallback paths after that ownership check; those paths are not owner-aware and should be removed or replaced before relying on them in production.
+System registration and assessment/artifact data shapes remain available for the existing M1/M2 workflows, but those workflows now require a signed-in owner. Existing database records are not deleted. Protected handlers verify ownership through PostgreSQL or, when PostgreSQL is unavailable, through the owning system's session-derived user ID in the process-local store. Unowned seed and legacy records remain inaccessible. The in-memory fallback is non-durable and is not a production substitute for PostgreSQL.
 
 M3 scanning and explainability request/response contracts and the `M3_SERVICE_TOKEN` bearer contract are unchanged. The web M3 endpoints now verify the user's session and assessment ownership before starting scans or explainability runs. The M3 request's `authorized` boolean is consent data, not authentication. This change does not add persisted consent records or alter ML-service authentication.
 
@@ -88,5 +95,7 @@ npm run lint
 npx tsc --noEmit
 npm run build
 ```
+
+The `UserSettings` migration must be applied before using the per-user settings API in an environment whose schema lacks this table. It was prepared and validated without connecting to or changing a database. The ownership migration still assumes the existing `AiSystem` table and a correctly baselined Prisma migration history; schema validation does not establish that an existing deployment is ready for either migration.
 
 Google callback tests should use a mocked OAuth provider and test database; never include real OAuth credentials in tests. Ownership tests should cover unauthenticated access, cross-user access/mutations, unclaimed records, nested assessment/artifact resources, and attempted client ownership spoofing.

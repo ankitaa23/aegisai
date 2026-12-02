@@ -29,7 +29,7 @@ flowchart TD
     RiskHelper -->|Suggested Tier + Rationale| Wizard
     Wizard -->|Step 3: Drag & Drop Uploads| Storage[StorageProvider / Local Disk]
     Wizard -->|Step 4: Audit Scoping| API[POST /api/systems]
-    
+
     API -->|Persist Metadata| DB[(PostgreSQL / In-Memory Store)]
     API -->|Init Assessment| Assessment[POST /api/systems/:id/assessments]
     Assessment --> Dashboard[Dashboard & Systems Inventory: /systems]
@@ -38,7 +38,7 @@ flowchart TD
 ### Intake Wizard Stages
 1. **Register System:** Name, description, intended use, operational purpose, and primary owner.
 2. **Model Type & Risk Context:** Model classification (tabular classifier, regressor, LLM application, computer vision), domain context (hiring, lending, healthcare, marketing), sensitive demographic attributes, and suggested EU AI Act risk tier.
-3. **Upload Artifacts:** Drag-and-drop file upload for dataset (`.csv`, `.parquet`, `.json`), model binary (`.pkl`, `.joblib`, `.onnx`), or documentation (`.pdf`, `.md`, `.docx`). LLM applications switch to system prompt & endpoint configuration.
+3. **Upload Artifacts:** Drag-and-drop multipart file upload for dataset (`.csv`), model binary (`.pkl`, `.joblib`, `.onnx`), documentation (`.pdf`, `.md`, `.txt`), or LLM configuration (`.json`, `.yaml`, `.yml`, `.txt`). Tabular classifiers and regressors require a CSV dataset. The browser sends the file bytes with matching metadata; metadata-only artifact creation is rejected. LLM applications can also provide endpoint configuration.
 4. **Review & Scope:** Scope checklist enabling Data Risk (M2), Security & Explainability (M3), and Governance (M4), followed by assessment initialization.
 
 ---
@@ -100,11 +100,11 @@ All API endpoints are validated with Zod schemas and conform to the shared findi
 
 | Method | Endpoint | Description | Status Code |
 |---|---|---|---|
-| `GET` | `/api/systems` | List registered systems (supports `search` & `riskTier` query params) | `200 OK` |
-| `POST` | `/api/systems` | Register a new AI system and create its initial assessment draft | `201 Created` |
-| `GET` | `/api/systems/:id` | Fetch system details, associated assessments, and artifacts | `200 OK` / `404 Not Found` |
-| `POST` | `/api/systems/:id/assessments` | Create a new audit run assessment for an existing system | `201 Created` |
-| `POST` | `/api/assessments/:id/artifacts` | Upload and link dataset, model, or documentation files | `201 Created` |
+| `GET` | `/api/systems` | List systems, assessments, scores, and findings owned by the signed-in user (supports `search` & `riskTier`) | `200 OK` |
+| `POST` | `/api/systems` | Register a system and create its scoped initial assessment; artifact uploads require multipart file bytes | `201 Created` |
+| `GET` | `/api/systems/:id` | Fetch the signed-in user's system details, assessments, artifacts, scores, and findings | `200 OK` / `404 Not Found` |
+| `POST` | `/api/systems/:id/assessments` | Create an assessment only for a system owned by the signed-in user | `201 Created` |
+| `POST` | `/api/assessments/:id/artifacts` | Upload and link actual dataset, model, or documentation bytes | `201 Created` |
 | `POST` | `/api/systems/suggest-risk` | Calculate suggested EU AI Act risk tier from domain & context | `200 OK` |
 
 ### Example cURL Commands
@@ -133,17 +133,20 @@ curl -X POST http://localhost:3000/api/systems/suggest-risk \
 curl -X POST http://localhost:3000/api/systems \
   -H "Content-Type: application/json" \
   -d '{
-    "name": "Hiring Screener v3",
-    "description": "Automated resume parsing and candidate qualification ranking.",
-    "purpose": "Screen inbound applicants to assist human recruiters in shortlisting.",
-    "intendedUse": "First-round talent filtering for engineering roles.",
-    "modelType": "tabular_classifier",
-    "riskTier": "high",
-    "domainContext": "hiring",
-    "sensitiveAttributes": ["gender", "age", "race"],
-    "owner": "People Operations AI Team"
+    "name": "Support assistant",
+    "description": "A customer support AI system.",
+    "purpose": "Help customers find answers to common questions.",
+    "intendedUse": "Provide support responses for review by support staff.",
+    "modelType": "other",
+    "domainContext": "customer_service",
+    "sensitiveAttributes": [],
+    "owner": "Support Engineering"
   }'
 ```
+This request requires an authenticated Google Auth.js session. The server assigns the
+authenticated user's ID as the system owner; a client-supplied user ID is not
+accepted. Use `multipart/form-data` with a JSON `payload` and one
+`artifactFiles` part per artifact when uploading files.
 
 ---
 
@@ -162,10 +165,12 @@ The backend helper (`web/lib/riskHelper.ts`) evaluates:
 - Users may override the suggested tier with a mandatory justification.
 
 ### 2. Validation & Upload Caps
-- **Datasets:** Maximum 100MB per file (`.csv`, `.parquet`, `.json`, `.jsonl`).
-- **Models:** Maximum 250MB per file (`.joblib`, `.pkl`, `.onnx`, `.pt`, `.h5`, `.bin`).
-- **Documentation:** Maximum 25MB per file (`.pdf`, `.md`, `.txt`, `.docx`).
-- Form validations strictly enforced using Zod schemas (`web/lib/validations/system.ts`).
+- **Datasets:** `.csv`, text/csv-compatible MIME types, maximum 25 MiB. Required for tabular classifiers and regressors.
+- **Models:** `.pkl`, `.joblib`, or `.onnx`, maximum 100MB.
+- **Documentation:** `.pdf`, `.md`, or `.txt`, maximum 10MB.
+- **LLM configuration files:** `.json`, `.yaml`, `.yml`, or `.txt`, maximum 5MB.
+- Filename, extension, MIME type, size, multipart file bytes, and payload metadata are validated server-side in `web/lib/m1-validation.ts`.
+- System registration and artifact routes require authentication and verify system/assessment ownership before accessing or mutating stored files.
 
 ---
 
@@ -176,18 +181,19 @@ The backend helper (`web/lib/riskHelper.ts`) evaluates:
 cd web
 npm test
 ```
-Runs 27 Vitest tests covering:
+Vitest coverage includes:
 - EU AI Act risk helper categorization logic.
 - Zod schema validations for Step 1 through Step 4.
 - Stepper, RiskTierBadge, and FileDropzone UI component rendering.
-- Wizard form state management and draft persistence.
+- Wizard form state management and draft persistence, including file re-selection after refresh.
+- Authenticated system creation, owner scoping, actual multipart uploads, and metadata-only upload rejection.
 
 ### Production Build Verification
 ```bash
 cd web
 npm run build
 ```
-Ensures clean TypeScript compilation, Next.js App Router static prerendering (14/14 static pages), and zero lint errors.
+Ensures TypeScript compilation and the Next.js production build complete successfully.
 
 ### ML Service Health Test
 ```bash
@@ -218,4 +224,4 @@ Verifies FastAPI health endpoints and pydantic schema compatibility.
 
 1. **Storage Provider:** Local disk storage provider is utilized in the current local development setup. Production deployments should attach an S3/GCS bucket via `StorageProvider`.
 2. **Asynchronous Large File Uploads:** Uploads currently use multi-part HTTP forms. Chunked parallel resumable uploads (via TUS protocol) are slated for future releases when multi-gigabyte models are submitted.
-3. **Authentication Integrations:** OAuth2 / SAML single sign-on can be wired to university directory services in subsequent milestones.
+3. **Authentication Integrations:** Google OAuth is the current sign-in provider. Other identity providers are not enabled.

@@ -25,6 +25,7 @@ describe('NewSystemWizardPage Component', () => {
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
   });
 
   it('renders Step 1 initially with title and progress stepper', () => {
@@ -49,14 +50,47 @@ describe('NewSystemWizardPage Component', () => {
   });
 
   it('prefills HR Recruitment AI demo data on prefill click', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/samples/hr_recruitment.csv')) {
+        return new Response('name,gender\nCandidate,woman', { status: 200 });
+      }
+      return new Response(JSON.stringify({ data: { suggestedTier: 'high', rationale: 'Risk tier' } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }));
     render(<NewSystemWizardPage />);
     const prefillBtn = screen.getByRole('button', { name: /Prefill HR AI Demo/i });
     fireEvent.click(prefillBtn);
 
     const nameInput = screen.getByLabelText(/System Name/i) as HTMLInputElement;
-    expect(nameInput.value).toBe('HR Recruitment AI');
-
     const ownerInput = screen.getByLabelText(/Responsible Owner/i) as HTMLInputElement;
-    expect(ownerInput.value).toBe('People Operations & AI Team');
+    await waitFor(() => {
+      expect(nameInput.value).toBe('HR Recruitment AI');
+      expect(ownerInput.value).toBe('People Operations & AI Team');
+    });
+  });
+
+  it('restores the saved wizard step after refresh', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: { suggestedTier: 'high', rationale: 'Risk tier' } })));
+    localStorage.setItem('aegis_wizard_intake_draft_v1:user-a', JSON.stringify({
+      currentStep: 2,
+      maxAccessibleStep: 3,
+      step2: {
+        modelType: 'tabular_classifier',
+        domainContext: 'hiring',
+        sensitiveAttributes: ['gender'],
+        riskTier: 'high',
+        suggestedRiskTier: 'high',
+        riskRationale: 'Hiring is a high-risk domain.',
+      },
+    }));
+
+    render(<NewSystemWizardPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Step 2: Model Architecture & Risk Context')).toBeDefined();
+    });
   });
 });

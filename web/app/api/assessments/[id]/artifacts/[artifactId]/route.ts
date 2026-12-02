@@ -4,12 +4,14 @@ import { prisma } from '@/lib/prisma';
 import { LocalStorageProvider } from '@/lib/storage';
 import {
   getAuthenticatedUser,
+  isMemoryArtifactOwned,
+  isMemoryAssessmentOwned,
   ownedArtifactWhere,
   ownedAssessmentAccess,
   unauthorizedResponse,
 } from '@/lib/authz';
 
-const storage = new LocalStorageProvider('./storage/uploads');
+const storage = new LocalStorageProvider();
 
 export async function DELETE(
   _request: NextRequest,
@@ -38,12 +40,12 @@ export async function DELETE(
     }
 
     const assessment = dbStore.assessments.get(assessmentId);
-    if (!assessment) {
+    if (!assessment || !isMemoryAssessmentOwned(user.id, assessmentId)) {
       return NextResponse.json({ error: 'Assessment not found' }, { status: 404 });
     }
 
     const artifact = dbStore.artifacts.get(artifactId);
-    if (!artifact || artifact.assessmentId !== assessmentId) {
+    if (!artifact || artifact.assessmentId !== assessmentId || !isMemoryArtifactOwned(user.id, artifactId, assessmentId)) {
       return NextResponse.json({ error: 'Artifact not found' }, { status: 404 });
     }
 

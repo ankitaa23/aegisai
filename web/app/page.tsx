@@ -6,76 +6,108 @@ import {
   Search,
   Plus,
   ChevronRight,
-  CheckCircle2,
 } from 'lucide-react';
+import type { AiSystem } from '@/lib/types/system';
 
 export default function DashboardPage() {
   const [searchQuery, setSearchQuery] = useState('');
+  const [systems, setSystems] = useState<AiSystem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Audit data matching the design mockup exactly
-  const recentAudits = [
-    {
-      id: 'sys-hr-recruitment-01',
-      name: 'Hiring Screener v3',
-      domain: 'HR recruitment',
-      status: 'Complete',
-      riskScore: 66,
-      highFindings: 2,
-      lastScan: 'Today, 10:05',
-      href: '/systems/sys-hr-recruitment-01',
-    },
-    {
-      id: 'asmt-resume-parser',
-      name: 'Resume Parser v2',
-      domain: 'HR recruitment',
-      status: 'Scanning 64%',
-      riskScore: null,
-      highFindings: null,
-      lastScan: 'Running now',
-      href: '/systems/sys-hr-recruitment-01',
-    },
-    {
-      id: 'sys-cs-assistant-02',
-      name: 'Support Chatbot',
-      domain: 'Customer service',
-      status: 'Complete',
-      riskScore: 73,
-      highFindings: 3,
-      lastScan: 'Yesterday',
-      href: '/systems/sys-cs-assistant-02',
-    },
-    {
-      id: 'sys-loan-03',
-      name: 'Loan Approval Model',
-      domain: 'Finance',
-      status: 'Complete',
-      riskScore: 48,
-      highFindings: 1,
-      lastScan: '3 Oct',
-      href: '/systems',
-    },
-    {
-      id: 'sys-churn-04',
-      name: 'Churn Predictor',
-      domain: 'Marketing',
-      status: 'Complete',
-      riskScore: 27,
-      highFindings: 0,
-      lastScan: '29 Sep',
-      href: '/systems',
-    },
-    {
-      id: 'sys-fraud-05',
-      name: 'Fraud Detector',
-      domain: 'Finance',
-      status: 'Complete',
-      riskScore: 39,
-      highFindings: 0,
-      lastScan: '24 Sep',
-      href: '/systems',
-    },
-  ];
+  React.useEffect(() => {
+    let active = true;
+    fetch('/api/systems')
+      .then(async (response) => {
+        const result = await response.json();
+        if (!response.ok) {
+          throw new Error(result.error?.message || result.error || 'Unable to load systems.');
+        }
+        return result.data as AiSystem[];
+      })
+      .then((data) => {
+        if (active) setSystems(data);
+      })
+      .catch((cause: unknown) => {
+        if (active) setLoadError(cause instanceof Error ? cause.message : 'Unable to load systems.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
+  const assessments = systems.flatMap((system) => system.assessments ?? []);
+  const scores = assessments.flatMap((assessment) =>
+    assessment.scores ?? (assessment.overallScore === undefined
+      ? []
+      : [{ overall: assessment.overallScore, domains: {}, createdAt: assessment.updatedAt }]),
+  );
+  const averageRiskScore = scores.length
+    ? Math.round(scores.reduce((sum, score) => sum + score.overall, 0) / scores.length)
+    : null;
+  const openHighFindings = assessments.flatMap((assessment) =>
+    (assessment.findings ?? []).filter(
+      (finding) =>
+        (finding.status === 'open' || finding.status === 'in_progress') &&
+        (finding.severity === 'high' || finding.severity === 'critical'),
+    ),
+  ).length;
+  const highRiskSystems = systems.filter(
+    (system) => system.riskTier === 'high' || system.riskTier === 'unacceptable',
+  ).length;
+  const runningAudits = systems.flatMap((system) =>
+    (system.assessments ?? [])
+      .filter((assessment) => assessment.status === 'running')
+      .map((assessment) => ({ system, assessment })),
+  );
+  const riskTierCounts = {
+    unacceptable: systems.filter((system) => system.riskTier === 'unacceptable').length,
+    high: systems.filter((system) => system.riskTier === 'high').length,
+    limited: systems.filter((system) => system.riskTier === 'limited').length,
+    minimal: systems.filter((system) => system.riskTier === 'minimal').length,
+  };
+  const latestFindings = systems
+    .flatMap((system) =>
+      (system.assessments ?? []).flatMap((assessment) =>
+        (assessment.findings ?? [])
+          .filter((finding) => finding.status === 'open' || finding.status === 'in_progress')
+          .map((finding) => ({ ...finding, systemId: system.id, systemName: system.name })),
+      ),
+    )
+    .slice(0, 4);
+  const recentAudits = systems.map((system) => {
+    const latestAssessment = [...(system.assessments ?? [])].sort(
+      (left, right) => new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime(),
+    )[0];
+    const latestScore = latestAssessment?.scores?.[0]?.overall ?? latestAssessment?.overallScore ?? null;
+    const latestFindings = latestAssessment?.findings ?? [];
+    return {
+      id: system.id,
+      name: system.name,
+      domain: system.domainContext,
+      status: latestAssessment
+        ? ({
+            completed: 'Completed',
+            running: 'Running',
+            intake_complete: 'Ready to run',
+            draft: 'Draft',
+          }[latestAssessment.status] ?? 'No assessment')
+        : 'No assessment',
+      riskScore: latestScore,
+      highFindings: latestFindings.filter(
+        (finding) =>
+          (finding.status === 'open' || finding.status === 'in_progress') &&
+          (finding.severity === 'high' || finding.severity === 'critical'),
+      ).length,
+      lastScan: latestAssessment
+        ? new Date(latestAssessment.updatedAt).toLocaleDateString()
+        : new Date(system.updatedAt).toLocaleDateString(),
+      href: `/systems/${encodeURIComponent(system.id)}`,
+    };
+  });
   const filteredAudits = recentAudits.filter(
     (a) =>
       a.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -91,7 +123,7 @@ export default function DashboardPage() {
             Dashboard
           </h1>
           <p className="text-[#6B5A5F] text-sm mt-1">
-            Welcome back, Garima. 8 AI systems monitored.
+            {loading ? 'Loading your systems…' : `${systems.length} systems monitored · ${assessments.length} assessments`}
           </p>
         </div>
 
@@ -117,13 +149,19 @@ export default function DashboardPage() {
         </div>
       </div>
 
+      {loadError && (
+        <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
+          {loadError}
+        </p>
+      )}
+
       {/* 4 Metric Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
         {/* Metric 1 */}
         <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-xs flex flex-col justify-between">
           <p className="text-xs font-medium text-[#6B5A5F]">Audits run</p>
           <div className="flex items-baseline justify-between mt-3">
-            <span className="text-4xl font-bold font-serif text-[#2A0913]">24</span>
+            <span className="text-4xl font-bold font-serif text-[#2A0913]">{loading ? '—' : assessments.length}</span>
             {/* Sparkline curve */}
             <svg className="w-20 h-7 text-[#4A101D]" viewBox="0 0 80 28" fill="none">
               <path
@@ -135,14 +173,14 @@ export default function DashboardPage() {
               <circle cx="78" cy="4" r="3" fill="currentColor" />
             </svg>
           </div>
-          <p className="text-xs font-semibold text-[#4A101D] mt-3">+6 this month</p>
+          <p className="text-xs font-semibold text-[#4A101D] mt-3">Assessments across your systems</p>
         </div>
 
         {/* Metric 2 */}
         <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-xs flex flex-col justify-between">
           <p className="text-xs font-medium text-[#6B5A5F]">Average risk score</p>
           <div className="flex items-baseline justify-between mt-3">
-            <span className="text-4xl font-bold font-serif text-[#2A0913]">58</span>
+            <span className="text-4xl font-bold font-serif text-[#2A0913]">{loading ? '—' : averageRiskScore ?? '—'}</span>
             <svg className="w-20 h-7 text-[#4A101D]" viewBox="0 0 80 28" fill="none">
               <path
                 d="M 2 4 Q 25 12 45 15 T 78 22"
@@ -153,14 +191,14 @@ export default function DashboardPage() {
               <circle cx="78" cy="22" r="3" fill="currentColor" />
             </svg>
           </div>
-          <p className="text-xs font-semibold text-[#4A101D] mt-3">−13 points since May</p>
+          <p className="text-xs font-semibold text-[#4A101D] mt-3">Across saved assessment scores</p>
         </div>
 
         {/* Metric 3 */}
         <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-xs flex flex-col justify-between">
           <p className="text-xs font-medium text-[#6B5A5F]">Open high findings</p>
           <div className="flex items-baseline justify-between mt-3">
-            <span className="text-4xl font-bold font-serif text-[#2A0913]">6</span>
+            <span className="text-4xl font-bold font-serif text-[#2A0913]">{loading ? '—' : openHighFindings}</span>
             <svg className="w-20 h-7 text-[#4A101D]" viewBox="0 0 80 28" fill="none">
               <path
                 d="M 2 8 Q 30 10 50 16 T 78 24"
@@ -171,14 +209,14 @@ export default function DashboardPage() {
               <circle cx="78" cy="24" r="3" fill="currentColor" />
             </svg>
           </div>
-          <p className="text-xs font-semibold text-[#4A101D] mt-3">−5 since last month</p>
+          <p className="text-xs font-semibold text-[#4A101D] mt-3">Open high and critical findings</p>
         </div>
 
         {/* Metric 4 */}
         <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-xs flex flex-col justify-between">
-          <p className="text-xs font-medium text-[#6B5A5F]">Controls covered</p>
+          <p className="text-xs font-medium text-[#6B5A5F]">High / unacceptable risk systems</p>
           <div className="flex items-baseline justify-between mt-3">
-            <span className="text-4xl font-bold font-serif text-[#2A0913]">72%</span>
+            <span className="text-4xl font-bold font-serif text-[#2A0913]">{loading ? '—' : highRiskSystems}</span>
             <svg className="w-20 h-7 text-[#4A101D]" viewBox="0 0 80 28" fill="none">
               <path
                 d="M 2 24 Q 25 20 45 14 T 78 6"
@@ -189,7 +227,7 @@ export default function DashboardPage() {
               <circle cx="78" cy="6" r="3" fill="currentColor" />
             </svg>
           </div>
-          <p className="text-xs font-semibold text-[#4A101D] mt-3">+9% this quarter</p>
+          <p className="text-xs font-semibold text-[#4A101D] mt-3">Of {systems.length} registered systems</p>
         </div>
       </div>
 
@@ -202,7 +240,7 @@ export default function DashboardPage() {
               Average risk score
             </h2>
             <p className="text-xs text-[#6B5A5F] mt-0.5">
-              Across all audited systems. Lower is better.
+              Trend visualization is illustrative; the current saved average is {averageRiskScore ?? 'not available'}.
             </p>
           </div>
 
@@ -311,105 +349,36 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        {/* Right (1 col): Scanning Now Card */}
+        {/* Right (1 col): Active Audits Card */}
         <div className="bg-[#380914] text-white rounded-2xl p-6 shadow-md flex flex-col justify-between border border-[#4E1323]">
           <div>
             <div className="flex items-center justify-between">
               <h2 className="font-serif text-2xl font-bold tracking-tight text-white">
-                Scanning now
+                Active audits
               </h2>
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-white/10 text-white border border-white/20">
-                <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
-                live
+              <span className="rounded-full border border-white/20 bg-white/10 px-2.5 py-0.5 text-xs font-semibold">
+                {loading ? 'Loading' : runningAudits.length}
               </span>
             </div>
-            <p className="text-xs font-mono text-[#D8BCC3] mt-0.5">
-              resume_parser_v2.pkl
-            </p>
-
-            {/* Neural Net Diagram Graphic */}
-            <div className="my-5 p-3 rounded-xl bg-black/25 border border-white/10 relative h-36 flex flex-col justify-between">
-              <svg className="w-full h-full" viewBox="0 0 280 110" fill="none">
-                {/* Connections */}
-                <path d="M 30 55 L 90 25 M 30 55 L 90 55 M 30 55 L 90 85" stroke="#FFFFFF" strokeOpacity="0.2" strokeWidth="1" />
-                <path d="M 90 25 L 160 35 M 90 55 L 160 55 M 90 85 L 160 75" stroke="#FFFFFF" strokeOpacity="0.2" strokeWidth="1" />
-                <path d="M 160 35 L 240 55 M 160 55 L 240 55 M 160 75 L 240 55" stroke="#FFFFFF" strokeOpacity="0.2" strokeWidth="1" />
-
-                {/* Highlighted active scan line */}
-                <path
-                  d="M 30 55 L 90 55 L 160 55 L 240 55"
-                  stroke="#FFFFFF"
-                  strokeWidth="2"
-                  strokeDasharray="4 4"
-                  className="animate-pulse"
-                />
-
-                {/* Layer 1 Nodes (Inputs) */}
-                <circle cx="30" cy="55" r="5" fill="#FFFFFF" />
-                <circle cx="30" cy="55" r="9" stroke="#FFFFFF" strokeWidth="1" strokeOpacity="0.6" />
-
-                {/* Layer 2 Nodes (Features) */}
-                <circle cx="90" cy="25" r="4" fill="#E5CBD2" fillOpacity="0.7" />
-                <circle cx="90" cy="55" r="4" fill="#FFFFFF" />
-                <circle cx="90" cy="85" r="4" fill="#E5CBD2" fillOpacity="0.7" />
-
-                {/* Layer 3 Nodes (Model) */}
-                <circle cx="160" cy="35" r="4" fill="#E5CBD2" fillOpacity="0.7" />
-                <circle cx="160" cy="55" r="4" fill="#FFFFFF" />
-                <circle cx="160" cy="75" r="4" fill="#E5CBD2" fillOpacity="0.7" />
-
-                {/* Layer 4 Nodes (Decision) */}
-                <circle cx="240" cy="55" r="5" fill="#FFFFFF" />
-                <circle cx="240" cy="55" r="8" stroke="#FFFFFF" strokeWidth="1" strokeOpacity="0.5" />
-              </svg>
-
-              <div className="flex justify-between text-[10px] font-mono text-[#D8BCC3] px-2 border-t border-white/10 pt-1">
-                <span>inputs</span>
-                <span>features</span>
-                <span>model</span>
-                <span>decision</span>
-              </div>
-            </div>
-
-            {/* Stage Progress */}
-            <div className="space-y-1.5">
-              <div className="flex justify-between text-xs text-[#E5CBD2]">
-                <span>Security stage</span>
-                <span className="font-mono font-bold text-white">64%</span>
-              </div>
-              <div className="h-1.5 w-full bg-white/20 rounded-full overflow-hidden">
-                <div className="h-full bg-white rounded-full w-[64%]" />
-              </div>
-            </div>
-
-            {/* Checklist */}
-            <div className="mt-4 space-y-2 text-xs">
-              <div className="flex items-center gap-2 text-white">
-                <div className="w-4 h-4 rounded-full bg-white text-[#380914] flex items-center justify-center shrink-0">
-                  <CheckCircle2 className="w-3.5 h-3.5 fill-white text-[#380914]" />
-                </div>
-                <span>Intake</span>
-              </div>
-              <div className="flex items-center gap-2 text-white">
-                <div className="w-4 h-4 rounded-full bg-white text-[#380914] flex items-center justify-center shrink-0">
-                  <CheckCircle2 className="w-3.5 h-3.5 fill-white text-[#380914]" />
-                </div>
-                <span>Data and model</span>
-              </div>
-              <div className="flex items-center gap-2 text-white font-semibold">
-                <div className="w-4 h-4 rounded-full border-2 border-white flex items-center justify-center shrink-0">
-                  <div className="w-1.5 h-1.5 rounded-full bg-white" />
-                </div>
-                <span>Security</span>
-              </div>
-              <div className="flex items-center gap-2 text-[#A88A92]">
-                <div className="w-4 h-4 rounded-full border border-white/30 shrink-0" />
-                <span>Governance</span>
-              </div>
-              <div className="flex items-center gap-2 text-[#A88A92]">
-                <div className="w-4 h-4 rounded-full border border-white/30 shrink-0" />
-                <span>Score and report</span>
-              </div>
+            <div className="mt-5 space-y-3">
+              {loading ? (
+                <p className="text-sm text-[#D8BCC3]">Loading audit status…</p>
+              ) : runningAudits.length ? runningAudits.map(({ system, assessment }) => (
+                <Link
+                  key={assessment.id}
+                  href={`/systems/${encodeURIComponent(system.id)}`}
+                  className="block rounded-xl border border-white/15 bg-white/5 p-3 hover:bg-white/10"
+                >
+                  <span className="block text-sm font-semibold">{system.name}</span>
+                  <span className="mt-1 block text-xs text-[#D8BCC3]">
+                    Assessment started {new Date(assessment.createdAt).toLocaleDateString()}
+                  </span>
+                </Link>
+              )) : (
+                <p className="text-sm text-[#D8BCC3]">
+                  No assessments are currently marked as running.
+                </p>
+              )}
             </div>
           </div>
         </div>
@@ -444,7 +413,13 @@ export default function DashboardPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F0E8DF] text-xs">
-                {filteredAudits.map((item) => (
+                {loading ? (
+                  <tr><td className="px-4 py-8 text-center text-[#6B5A5F]" colSpan={6}>Loading your systems…</td></tr>
+                ) : filteredAudits.length === 0 ? (
+                  <tr><td className="px-4 py-8 text-center text-[#6B5A5F]" colSpan={6}>
+                    {systems.length ? 'No systems match your search.' : 'No systems registered yet.'}
+                  </td></tr>
+                ) : filteredAudits.map((item) => (
                   <tr
                     key={item.id}
                     className="hover:bg-[#FAF6F0] transition group cursor-pointer"
@@ -551,39 +526,37 @@ export default function DashboardPage() {
                     stroke="#EFE8E0"
                     strokeWidth="3.8"
                   />
-                  {/* Segment: High (25% = 2/8) */}
+                  {/* Risk-tier arcs are based on the authenticated user's systems. */}
                   <path
                     d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
                     fill="none"
                     stroke="#4A101D"
                     strokeWidth="4"
-                    strokeDasharray="25, 100"
+                    strokeDasharray={`${systems.length ? ((riskTierCounts.high + riskTierCounts.unacceptable) / systems.length) * 100 : 0}, 100`}
                     strokeDashoffset="0"
                   />
-                  {/* Segment: Medium (37.5% = 3/8) */}
                   <path
                     d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
                     fill="none"
                     stroke="#B07D62"
                     strokeWidth="4"
-                    strokeDasharray="37.5, 100"
-                    strokeDashoffset="-25"
+                    strokeDasharray={`${systems.length ? (riskTierCounts.limited / systems.length) * 100 : 0}, 100`}
+                    strokeDashoffset={`-${systems.length ? ((riskTierCounts.high + riskTierCounts.unacceptable) / systems.length) * 100 : 0}`}
                   />
-                  {/* Segment: Low (37.5% = 3/8) */}
                   <path
                     d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
                     fill="none"
                     stroke="#E0D1C1"
                     strokeWidth="4"
-                    strokeDasharray="37.5, 100"
-                    strokeDashoffset="-62.5"
+                    strokeDasharray={`${systems.length ? (riskTierCounts.minimal / systems.length) * 100 : 0}, 100`}
+                    strokeDashoffset={`-${systems.length ? ((riskTierCounts.high + riskTierCounts.unacceptable + riskTierCounts.limited) / systems.length) * 100 : 0}`}
                   />
                 </svg>
 
                 {/* Donut Center */}
                 <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
                   <span className="font-serif text-2xl font-bold text-[#2A0913] leading-none">
-                    8
+                    {loading ? '—' : systems.length}
                   </span>
                   <span className="text-[10px] text-[#6B5A5F] mt-0.5">systems</span>
                 </div>
@@ -593,18 +566,18 @@ export default function DashboardPage() {
               <div className="space-y-2.5 text-xs">
                 <div className="flex items-center gap-3">
                   <span className="w-3 h-3 rounded-xs bg-[#4A101D]" />
-                  <span className="text-[#6B5A5F] w-14">High</span>
-                  <span className="font-bold font-mono text-[#2A0913]">2</span>
+                  <span className="text-[#6B5A5F] w-14">High+</span>
+                  <span className="font-bold font-mono text-[#2A0913]">{riskTierCounts.high + riskTierCounts.unacceptable}</span>
                 </div>
                 <div className="flex items-center gap-3">
                   <span className="w-3 h-3 rounded-xs bg-[#B07D62]" />
-                  <span className="text-[#6B5A5F] w-14">Medium</span>
-                  <span className="font-bold font-mono text-[#2A0913]">3</span>
+                  <span className="text-[#6B5A5F] w-14">Limited</span>
+                  <span className="font-bold font-mono text-[#2A0913]">{riskTierCounts.limited}</span>
                 </div>
                 <div className="flex items-center gap-3">
                   <span className="w-3 h-3 rounded-xs bg-[#E0D1C1]" />
-                  <span className="text-[#6B5A5F] w-14">Low</span>
-                  <span className="font-bold font-mono text-[#2A0913]">3</span>
+                  <span className="text-[#6B5A5F] w-14">Minimal</span>
+                  <span className="font-bold font-mono text-[#2A0913]">{riskTierCounts.minimal}</span>
                 </div>
               </div>
             </div>
@@ -617,57 +590,25 @@ export default function DashboardPage() {
             </h2>
 
             <div className="space-y-3.5 text-xs">
-              {/* Finding 1 */}
-              <div className="flex items-start gap-3">
-                <span className="px-2 py-0.5 rounded-md bg-[#4A101D] text-white font-bold text-[10px] shrink-0 mt-0.5">
-                  High
-                </span>
-                <div>
-                  <p className="font-bold text-[#2A0913]">
-                    Gender proxy: employment_gap_months
-                  </p>
-                  <p className="text-[11px] text-[#6B5A5F]">Hiring Screener v3</p>
-                </div>
-              </div>
-
-              {/* Finding 2 */}
-              <div className="flex items-start gap-3">
-                <span className="px-2 py-0.5 rounded-md bg-[#4A101D] text-white font-bold text-[10px] shrink-0 mt-0.5">
-                  High
-                </span>
-                <div>
-                  <p className="font-bold text-[#2A0913]">
-                    Prompt injection bypasses refusal rules
-                  </p>
-                  <p className="text-[11px] text-[#6B5A5F]">Support Chatbot</p>
-                </div>
-              </div>
-
-              {/* Finding 3 */}
-              <div className="flex items-start gap-3">
-                <span className="px-2 py-0.5 rounded-md bg-[#4A101D] text-white font-bold text-[10px] shrink-0 mt-0.5">
-                  High
-                </span>
-                <div>
-                  <p className="font-bold text-[#2A0913]">
-                    Model flips decision under small input changes
-                  </p>
-                  <p className="text-[11px] text-[#6B5A5F]">Hiring Screener v3</p>
-                </div>
-              </div>
-
-              {/* Finding 4 */}
-              <div className="flex items-start gap-3">
-                <span className="px-2 py-0.5 rounded-md bg-[#DBCBC0] text-[#3D141E] font-bold text-[10px] shrink-0 mt-0.5">
-                  Medium
-                </span>
-                <div>
-                  <p className="font-bold text-[#2A0913]">
-                    No named owner for model retraining
-                  </p>
-                  <p className="text-[11px] text-[#6B5A5F]">Loan Approval Model</p>
-                </div>
-              </div>
+              {latestFindings.length ? latestFindings.map((finding) => (
+                <Link
+                  key={finding.id}
+                  href={`/systems/${encodeURIComponent(finding.systemId)}`}
+                  className="flex items-start gap-3"
+                >
+                  <span className="mt-0.5 shrink-0 rounded-md bg-[#4A101D] px-2 py-0.5 text-[10px] font-bold text-white">
+                    {finding.severity}
+                  </span>
+                  <span>
+                    <span className="block font-bold text-[#2A0913]">{finding.title}</span>
+                    <span className="block text-[11px] text-[#6B5A5F]">{finding.systemName}</span>
+                  </span>
+                </Link>
+              )) : (
+                <p className="text-xs text-[#6B5A5F]">
+                  {loading ? 'Loading findings…' : 'No open findings have been recorded.'}
+                </p>
+              )}
             </div>
           </div>
         </div>

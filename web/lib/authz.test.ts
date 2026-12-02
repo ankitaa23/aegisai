@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { dbStore } from '@/lib/store';
 import {
   getAuthenticatedUser,
   notFoundResponse,
@@ -57,6 +58,13 @@ describe('ownership predicates', () => {
 });
 
 describe('authorization responses', () => {
+  afterEach(() => {
+    dbStore.systems.delete('memory-system-a');
+    dbStore.assessments.delete('memory-assessment-a');
+    dbStore.artifacts.delete('memory-artifact-a');
+    vi.restoreAllMocks();
+  });
+
   it('derives identity from the authenticated session only', async () => {
     mocks.auth.mockResolvedValueOnce({ user: { id: 'user-a' } });
     await expect(getAuthenticatedUser()).resolves.toEqual({ id: 'user-a' });
@@ -118,5 +126,73 @@ describe('authorization responses', () => {
         },
       }),
     );
+  });
+
+  it('scopes in-memory ownership fallbacks through the owning system', async () => {
+    const seedSystem = Array.from(dbStore.systems.values())[0];
+    if (!seedSystem) throw new Error('Expected seeded system fixture');
+    dbStore.systems.set('memory-system-a', {
+      ...seedSystem,
+      id: 'memory-system-a',
+      createdByUserId: 'user-a',
+    });
+    dbStore.assessments.set('memory-assessment-a', {
+      id: 'memory-assessment-a',
+      systemId: 'memory-system-a',
+      status: 'draft',
+      runDataRisk: false,
+      runSecurity: false,
+      runGovernance: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      artifacts: [{
+        id: 'memory-artifact-a',
+        assessmentId: 'memory-assessment-a',
+        kind: 'documentation',
+        filename: 'report.txt',
+        mime: 'text/plain',
+        size: 1,
+        storageKey: 'private-storage-key',
+        uploadedAt: new Date().toISOString(),
+      }],
+    });
+    dbStore.artifacts.set('memory-artifact-a', {
+      id: 'memory-artifact-a',
+      assessmentId: 'memory-assessment-a',
+      kind: 'documentation',
+      filename: 'report.txt',
+      mime: 'text/plain',
+      size: 1,
+      storageKey: 'private-storage-key',
+      uploadedAt: new Date().toISOString(),
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    mocks.systemFindFirst.mockRejectedValueOnce(new Error('database unavailable'));
+    mocks.assessmentFindFirst.mockRejectedValueOnce(new Error('database unavailable'));
+    mocks.artifactFindFirst.mockRejectedValueOnce(new Error('database unavailable'));
+    await expect(ownedSystemAccess('user-a', 'memory-system-a')).resolves.toBeNull();
+    await expect(ownedAssessmentAccess('user-a', 'memory-assessment-a')).resolves.toBeNull();
+    await expect(ownedArtifactAccess('user-a', 'memory-artifact-a')).resolves.toBeNull();
+
+    mocks.systemFindFirst.mockRejectedValueOnce(new Error('database unavailable'));
+    mocks.assessmentFindFirst.mockRejectedValueOnce(new Error('database unavailable'));
+    mocks.artifactFindFirst.mockRejectedValueOnce(new Error('database unavailable'));
+    const foreignSystem = await ownedSystemAccess('user-b', 'memory-system-a');
+    const foreignAssessment = await ownedAssessmentAccess('user-b', 'memory-assessment-a');
+    const foreignArtifact = await ownedArtifactAccess('user-b', 'memory-artifact-a');
+    expect(foreignSystem?.status).toBe(404);
+    expect(foreignAssessment?.status).toBe(404);
+    expect(foreignArtifact?.status).toBe(404);
+
+    dbStore.systems.set('memory-legacy-system', {
+      ...seedSystem,
+      id: 'memory-legacy-system',
+      createdByUserId: null,
+    });
+    mocks.systemFindFirst.mockRejectedValueOnce(new Error('database unavailable'));
+    const legacySystemResponse = await ownedSystemAccess('user-a', 'memory-legacy-system');
+    expect(legacySystemResponse?.status).toBe(404);
+    dbStore.systems.delete('memory-legacy-system');
   });
 });

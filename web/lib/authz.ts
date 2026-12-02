@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import type { Prisma } from '@prisma/client';
 import { auth } from '@/auth';
 import { prisma } from '@/lib/prisma';
+import { dbStore } from '@/lib/store';
 
 export async function getAuthenticatedUser() {
   const session = await auth();
@@ -64,6 +65,33 @@ export function ownedArtifactWhere(
   };
 }
 
+export function isMemorySystemOwned(userId: string, systemId: string) {
+  return dbStore.systems.get(systemId)?.createdByUserId === userId;
+}
+
+export function isMemoryAssessmentOwned(userId: string, assessmentId: string) {
+  const assessment = dbStore.assessments.get(assessmentId);
+  return assessment
+    ? isMemorySystemOwned(userId, assessment.systemId)
+    : false;
+}
+
+export function isMemoryArtifactOwned(
+  userId: string,
+  artifactId: string,
+  assessmentId?: string,
+) {
+  const artifact =
+    dbStore.artifacts.get(artifactId) ??
+    Array.from(dbStore.assessments.values())
+      .flatMap((assessment) => assessment.artifacts ?? [])
+      .find((item) => item.id === artifactId);
+
+  return artifact &&
+    (!assessmentId || artifact.assessmentId === assessmentId) &&
+    isMemoryAssessmentOwned(userId, artifact.assessmentId);
+}
+
 export async function ownedSystemAccess(userId: string, systemId: string) {
   try {
     const system = await prisma.aiSystem.findFirst({
@@ -72,11 +100,10 @@ export async function ownedSystemAccess(userId: string, systemId: string) {
     });
     return system ? null : notFoundResponse('System');
   } catch (error) {
-    console.error('Unable to verify system ownership.', error);
-    return NextResponse.json(
-      { error: { message: 'Unable to verify system access.' } },
-      { status: 503 },
-    );
+    console.warn('PostgreSQL unavailable; checking in-memory system ownership.', error);
+    return isMemorySystemOwned(userId, systemId)
+      ? null
+      : notFoundResponse('System');
   }
 }
 
@@ -88,11 +115,10 @@ export async function ownedAssessmentAccess(userId: string, assessmentId: string
     });
     return assessment ? null : notFoundResponse('Assessment');
   } catch (error) {
-    console.error('Unable to verify assessment ownership.', error);
-    return NextResponse.json(
-      { error: { message: 'Unable to verify assessment access.' } },
-      { status: 503 },
-    );
+    console.warn('PostgreSQL unavailable; checking in-memory assessment ownership.', error);
+    return isMemoryAssessmentOwned(userId, assessmentId)
+      ? null
+      : notFoundResponse('Assessment');
   }
 }
 
@@ -104,10 +130,9 @@ export async function ownedArtifactAccess(userId: string, artifactId: string) {
     });
     return artifact ? null : notFoundResponse('Artifact');
   } catch (error) {
-    console.error('Unable to verify artifact ownership.', error);
-    return NextResponse.json(
-      { error: { message: 'Unable to verify artifact access.' } },
-      { status: 503 },
-    );
+    console.warn('PostgreSQL unavailable; checking in-memory artifact ownership.', error);
+    return isMemoryArtifactOwned(userId, artifactId)
+      ? null
+      : notFoundResponse('Artifact');
   }
 }

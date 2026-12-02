@@ -21,6 +21,32 @@ describe('Google login page', () => {
     });
   });
 
+  it('honors a safe same-origin callback path', async () => {
+    mocks.signIn.mockResolvedValue(undefined);
+    window.history.replaceState({}, '', '/login?callbackUrl=%2Fsystems%2Fowned%3Ftab%3Dresults');
+    render(<LoginPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: /continue with google/i }));
+
+    await waitFor(() => {
+      expect(mocks.signIn).toHaveBeenCalledWith('google', {
+        redirectTo: '/systems/owned?tab=results',
+      });
+    });
+  });
+
+  it('rejects an external callback URL', async () => {
+    mocks.signIn.mockResolvedValue(undefined);
+    window.history.replaceState({}, '', '/login?callbackUrl=https%3A%2F%2Fevil.example');
+    render(<LoginPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: /continue with google/i }));
+
+    await waitFor(() => {
+      expect(mocks.signIn).toHaveBeenCalledWith('google', { redirectTo: '/' });
+    });
+  });
+
   it('shows an error when the OAuth flow cannot be started', async () => {
     mocks.signIn.mockRejectedValue(new Error('OAuth unavailable'));
     render(<LoginPage />);

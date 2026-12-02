@@ -1,3 +1,5 @@
+import type { Finding } from './finding';
+
 export type ModelType =
   | 'tabular_classifier'
   | 'tabular_regressor'
@@ -42,10 +44,13 @@ export interface Assessment {
   updatedAt: string;
   artifacts?: Artifact[];
   overallScore?: number;
+  findings?: Finding[];
+  scores?: { id: string; overall: number; domains: Record<string, number>; createdAt: string }[];
 }
 
 export interface AiSystem {
   id: string;
+  createdByUserId?: string | null;
   name: string;
   description?: string;
   purpose: string;

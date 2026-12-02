@@ -6,6 +6,7 @@ import { assessmentStatusEnum } from '@/lib/m1-validation';
 import { z } from 'zod';
 import {
   getAuthenticatedUser,
+  isMemorySystemOwned,
   ownedSystemAccess,
   ownedSystemWhere,
   unauthorizedResponse,
@@ -44,7 +45,7 @@ export async function GET(
     }
 
     const system = dbStore.systems.get(id);
-    if (!system) {
+    if (!system || !isMemorySystemOwned(user.id, id)) {
       return NextResponse.json({ error: 'System not found' }, { status: 404 });
     }
 
@@ -106,7 +107,7 @@ export async function POST(
     }
 
     const system = dbStore.systems.get(id);
-    if (!system) {
+    if (!system || !isMemorySystemOwned(user.id, id)) {
       return NextResponse.json({ error: 'System not found' }, { status: 404 });
     }
 

@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { dbStore } from '@/lib/store';
 import { DELETE as deleteNestedArtifact } from './[id]/artifacts/[artifactId]/route';
 import { GET as getAssessment, PATCH as patchAssessment } from './[id]/route';
 import { GET as getArtifact } from '../artifacts/[id]/route';
@@ -38,6 +39,8 @@ vi.mock('@/lib/storage', () => ({
 
 const assessmentId = 'assessment-owned-by-user-a';
 const artifactId = 'artifact-owned-by-another-assessment';
+const memorySystemId = 'memory-system-owned-by-user-b';
+const memoryOwnedSystemId = 'memory-system-owned-by-user-a';
 
 function routeParams() {
   return { params: Promise.resolve({ id: assessmentId }) };
@@ -47,6 +50,12 @@ describe('assessment and artifact ownership routes', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.auth.mockResolvedValue({ user: { id: 'user-a' } });
+  });
+
+  afterEach(() => {
+    dbStore.systems.delete(memorySystemId);
+    dbStore.systems.delete(memoryOwnedSystemId);
+    dbStore.assessments.delete(assessmentId);
   });
 
   it('rejects unauthenticated assessment access before querying private data', async () => {
@@ -133,5 +142,114 @@ describe('assessment and artifact ownership routes', () => {
     });
     expect(mocks.artifactDeleteMany).not.toHaveBeenCalled();
     expect(mocks.storageDelete).not.toHaveBeenCalled();
+  });
+
+  it('does not disclose a foreign in-memory assessment after the database stops returning it', async () => {
+    const seedSystem = Array.from(dbStore.systems.values())[0];
+    if (!seedSystem) throw new Error('Expected seeded system fixture');
+    dbStore.systems.set(memorySystemId, {
+      ...seedSystem,
+      id: memorySystemId,
+      createdByUserId: 'user-b',
+    });
+    dbStore.assessments.set(assessmentId, {
+      id: assessmentId,
+      systemId: memorySystemId,
+      status: 'draft',
+      runDataRisk: false,
+      runSecurity: false,
+      runGovernance: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      artifacts: [],
+    });
+    mocks.assessmentFindFirst
+      .mockResolvedValueOnce({ id: assessmentId })
+      .mockResolvedValueOnce(null);
+
+    const response = await getAssessment(
+      new NextRequest(`http://localhost/api/assessments/${assessmentId}`),
+      routeParams(),
+    );
+
+    expect(response.status).toBe(404);
+  });
+
+  it('masks the LLM auth header in both system fields in the in-memory fallback', async () => {
+    const seedSystem = Array.from(dbStore.systems.values())[0];
+    if (!seedSystem) throw new Error('Expected seeded system fixture');
+    dbStore.systems.set(memoryOwnedSystemId, {
+      ...seedSystem,
+      id: memoryOwnedSystemId,
+      createdByUserId: 'user-a',
+      llmConfig: {
+        endpointUrl: 'https://llm.example.test',
+        authHeaderName: 'Authorization',
+        authHeaderValue: 'sensitive-test-token',
+        systemPrompt: 'Test prompt',
+      },
+    });
+    dbStore.assessments.set(assessmentId, {
+      id: assessmentId,
+      systemId: memoryOwnedSystemId,
+      status: 'draft',
+      runDataRisk: false,
+      runSecurity: false,
+      runGovernance: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      artifacts: [],
+    });
+    mocks.assessmentFindFirst
+      .mockResolvedValueOnce({ id: assessmentId })
+      .mockResolvedValueOnce(null);
+
+    const response = await getAssessment(
+      new NextRequest(`http://localhost/api/assessments/${assessmentId}`),
+      routeParams(),
+    );
+    const responseBody = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(responseBody.data.system.llmConfig.authHeaderValue).toBe('***redacted***');
+    expect(responseBody.data.aiSystem.llmConfig.authHeaderValue).toBe('***redacted***');
+    expect(JSON.stringify(responseBody)).not.toContain('sensitive-test-token');
+  });
+
+  it('does not mutate a foreign in-memory assessment when the database update fails', async () => {
+    const seedSystem = Array.from(dbStore.systems.values())[0];
+    if (!seedSystem) throw new Error('Expected seeded system fixture');
+    dbStore.systems.set(memorySystemId, {
+      ...seedSystem,
+      id: memorySystemId,
+      createdByUserId: 'user-b',
+    });
+    dbStore.assessments.set(assessmentId, {
+      id: assessmentId,
+      systemId: memorySystemId,
+      status: 'draft',
+      runDataRisk: false,
+      runSecurity: false,
+      runGovernance: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      artifacts: [],
+    });
+    mocks.assessmentFindFirst
+      .mockResolvedValueOnce({ id: assessmentId })
+      .mockRejectedValueOnce(new Error('database unavailable'));
+
+    const response = await patchAssessment(
+      new NextRequest(`http://localhost/api/assessments/${assessmentId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'completed' }),
+      }),
+      routeParams(),
+    );
+
+    expect(response.status).toBe(404);
+    expect(dbStore.assessments.get(assessmentId)?.status).toBe('draft');
+    expect(mocks.assessmentUpdate).not.toHaveBeenCalled();
   });
 });

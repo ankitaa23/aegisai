@@ -12,7 +12,15 @@ export default function LoginPage() {
     setIsSigningIn(true);
     setError(null);
     try {
-      await signIn('google', { redirectTo: '/' });
+      const callbackUrl = new URLSearchParams(window.location.search).get('callbackUrl');
+      let redirectTo = '/';
+      if (callbackUrl?.startsWith('/') && !callbackUrl.startsWith('//')) {
+        const destination = new URL(callbackUrl, window.location.origin);
+        if (destination.origin === window.location.origin) {
+          redirectTo = `${destination.pathname}${destination.search}${destination.hash}`;
+        }
+      }
+      await signIn('google', { redirectTo });
     } catch {
       setError('Unable to start Google sign-in. Please try again.');
       setIsSigningIn(false);
@@ -91,7 +99,7 @@ export default function LoginPage() {
               Welcome to AegisAI
             </h2>
             <p className="text-sm text-[#7A6660] mt-2">
-              Continue with your Google account to access your workspace.
+              Continue with your Google account to access your account.
             </p>
           </div>
 

@@ -1,18 +1,17 @@
-import * as path from 'path';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { dbStore } from '@/lib/store';
-import { Artifact, ArtifactKind } from '@/lib/types/system';
+import { Artifact } from '@/lib/types/system';
 import { LocalStorageProvider } from '@/lib/storage';
 import { artifactUploadSchema, sanitizeFilename } from '@/lib/m1-validation';
 import {
   getAuthenticatedUser,
+  isMemoryAssessmentOwned,
   ownedAssessmentAccess,
-  ownedAssessmentWhere,
   unauthorizedResponse,
 } from '@/lib/authz';
 
-const storage = new LocalStorageProvider(path.join(process.cwd(), 'storage'));
+const storage = new LocalStorageProvider();
 
 export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const user = await getAuthenticatedUser();
@@ -39,7 +38,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
     }
 
     const assessment = dbStore.assessments.get(id);
-    if (!assessment) {
+    if (!assessment || !isMemoryAssessmentOwned(user.id, id)) {
       return NextResponse.json({ error: 'Assessment not found' }, { status: 404 });
     }
 
@@ -67,98 +66,111 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
     const contentType = request.headers.get('content-type') || '';
 
-    if (contentType.includes('multipart/form-data')) {
-      const formData = await request.formData();
-      const rawKind = String(formData.get('kind') ?? 'documentation');
-      const rawFile = formData.get('file');
-
-      if (!(rawFile instanceof File)) {
-        return NextResponse.json({ error: { message: 'A file upload is required' } }, { status: 400 });
-      }
-
-      const payload = artifactUploadSchema.parse({
-        kind: rawKind,
-        file: {
-          name: rawFile.name,
-          size: rawFile.size,
-          type: rawFile.type || 'application/octet-stream',
-        },
-      });
-
-      const buffer = Buffer.from(await rawFile.arrayBuffer());
-      const filename = sanitizeFilename(payload.file.name);
-      const storageKey = await storage.uploadFile(buffer, filename);
-
-      try {
-        const assessment = await prisma.assessment.findFirst({
-          where: ownedAssessmentWhere(user.id, assessmentId),
-          select: { id: true },
-        });
-
-        if (assessment) {
-          const artifact = await prisma.artifact.create({
-            data: {
-              assessmentId,
-              kind: payload.kind,
-              filename,
-              mime: payload.file.type || 'application/octet-stream',
-              size: payload.file.size,
-              storageKey,
-            },
-          });
-          return NextResponse.json({ data: artifact }, { status: 201 });
-        }
-      } catch {
-        // Fallback
-      }
-
-      const artifact: Artifact = {
-        id: `art-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-        assessmentId,
-        kind: payload.kind as ArtifactKind,
-        filename,
-        mime: payload.file.type || 'application/octet-stream',
-        size: payload.file.size,
-        storageKey,
-        uploadedAt: new Date().toISOString(),
-      };
-
-      dbStore.artifacts.set(artifact.id, artifact);
-      const memAssessment = dbStore.assessments.get(assessmentId);
-      if (memAssessment) {
-        memAssessment.artifacts = [...(memAssessment.artifacts || []), artifact];
-        memAssessment.updatedAt = new Date().toISOString();
-        dbStore.assessments.set(assessmentId, memAssessment);
-      }
-
-      return NextResponse.json({ data: artifact }, { status: 201 });
+    if (!contentType.includes('multipart/form-data')) {
+      return NextResponse.json(
+        { error: { message: 'Artifact uploads must use multipart form data and include the file bytes.' } },
+        { status: 415 },
+      );
     }
 
-    // JSON upload
-    const jsonBody = await request.json();
-    const { filename, size, mime, kind } = jsonBody;
+    const formData = await request.formData();
+    const rawKind = String(formData.get('kind') ?? 'documentation');
+    const rawFile = formData.get('file');
 
-    if (!filename || !size) {
-      return NextResponse.json({ error: { message: 'filename and size are required' } }, { status: 400 });
+    if (
+      !rawFile ||
+      typeof rawFile === 'string' ||
+      typeof rawFile.name !== 'string' ||
+      typeof rawFile.arrayBuffer !== 'function'
+    ) {
+      return NextResponse.json({ error: { message: 'A file upload is required' } }, { status: 400 });
+    }
+
+    const parsedPayload = artifactUploadSchema.safeParse({
+      kind: rawKind,
+      file: {
+        name: rawFile.name,
+        size: rawFile.size,
+        type: rawFile.type || 'application/octet-stream',
+      },
+    });
+    if (!parsedPayload.success) {
+      return NextResponse.json(
+        { error: { message: parsedPayload.error.issues.map((issue) => issue.message).join(' ') } },
+        { status: 400 },
+      );
+    }
+    const payload = parsedPayload.data;
+
+    let databaseAssessment: { id: string } | null = null;
+    let databaseUnavailable = false;
+    try {
+      databaseAssessment = await prisma.assessment.findUnique({
+        where: { id: assessmentId },
+        select: { id: true },
+      });
+    } catch (error) {
+      databaseUnavailable = true;
+      console.warn('PostgreSQL unavailable; checking the in-memory assessment store.', error);
+    }
+
+    const memAssessment = dbStore.assessments.get(assessmentId);
+    if (!databaseAssessment && (!databaseUnavailable || !memAssessment || !isMemoryAssessmentOwned(user.id, assessmentId))) {
+      return NextResponse.json({ error: { message: 'Assessment not found' } }, { status: 404 });
+    }
+
+    const filename = sanitizeFilename(payload.file.name);
+    const storageKey = await storage.uploadFile(Buffer.from(await rawFile.arrayBuffer()), filename);
+
+    if (databaseAssessment) {
+      try {
+        const artifact = await prisma.artifact.create({
+          data: {
+            assessmentId,
+            kind: payload.kind,
+            filename,
+            mime: payload.file.type || 'application/octet-stream',
+            size: payload.file.size,
+            storageKey,
+          },
+        });
+        return NextResponse.json({ data: artifact }, { status: 201 });
+      } catch (error) {
+        await storage.deleteFile(storageKey);
+        console.error('Unable to persist uploaded artifact metadata.', error);
+        return NextResponse.json(
+          { error: { message: 'File bytes were received, but the artifact record could not be saved.' } },
+          { status: 500 },
+        );
+      }
+    }
+
+    if (!memAssessment) {
+      await storage.deleteFile(storageKey);
+      return NextResponse.json({ error: { message: 'Assessment not found' } }, { status: 404 });
     }
 
     const artifact: Artifact = {
       id: `art-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       assessmentId,
-      kind: (kind || 'documentation') as ArtifactKind,
+      kind: payload.kind,
       filename,
-      mime: mime || 'application/octet-stream',
-      size,
-      storageKey: `uploads/${filename}`,
+      mime: payload.file.type || 'application/octet-stream',
+      size: payload.file.size,
+      storageKey,
       uploadedAt: new Date().toISOString(),
     };
 
     dbStore.artifacts.set(artifact.id, artifact);
+    memAssessment.artifacts = [...(memAssessment.artifacts || []), artifact];
+    memAssessment.updatedAt = new Date().toISOString();
+    dbStore.assessments.set(assessmentId, memAssessment);
     return NextResponse.json({ data: artifact }, { status: 201 });
   } catch (error) {
+    console.error('Unable to upload artifact bytes.', error);
     return NextResponse.json(
       { error: { message: error instanceof Error ? error.message : 'Unable to upload artifact' } },
-      { status: 400 }
+      { status: 500 }
     );
   }
 }
