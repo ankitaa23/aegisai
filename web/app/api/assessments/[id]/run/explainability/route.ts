@@ -6,11 +6,11 @@ import { dbStore } from '@/lib/store';
 import { fetchMlService, MlServiceError } from '@/lib/mlClient';
 import {
   assertM3DatasetSize,
-  getM3ModelPath,
   inferM3TargetColumn,
   loadM3Assessment,
   m3FailureMessage,
   readM3Artifact,
+  readM3ModelPayload,
   sanitizeEvidence,
 } from '@/lib/m3-analysis';
 import type { ExplainabilityResult, LocalExplanation } from '@/lib/types/m3';
@@ -293,14 +293,14 @@ export async function POST(
   }
 
   let csvContent: string;
-  let modelPath: string;
+  let modelPayload: { modelBase64?: string; modelTransferUrl?: string; modelFilename: string };
   let targetColumn: string | null;
   try {
     const dataset = await readM3Artifact(datasetArtifact);
     assertM3DatasetSize(dataset);
     csvContent = dataset.toString('utf8');
     targetColumn = inferM3TargetColumn(csvContent, parsed.data.targetColumn);
-    modelPath = await getM3ModelPath(modelArtifact);
+    modelPayload = await readM3ModelPayload(modelArtifact, assessmentId);
   } catch (error) {
     return NextResponse.json(
       { error: { message: m3FailureMessage(error, 'Explainability analysis') } },
@@ -312,7 +312,11 @@ export async function POST(
     const commonPayload = {
       assessment_id: assessmentId,
       csv_content: csvContent,
-      model_path: modelPath,
+      ...(modelPayload.modelBase64 ? { model_base64: modelPayload.modelBase64 } : {}),
+      ...(modelPayload.modelTransferUrl
+        ? { model_transfer_url: modelPayload.modelTransferUrl }
+        : {}),
+      model_filename: modelPayload.modelFilename,
       ...(targetColumn ? { target_column: targetColumn } : {}),
     };
 

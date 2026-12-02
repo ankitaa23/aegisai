@@ -16,6 +16,9 @@
   "dependencies": {
     "@hookform/resolvers": "^5.9.1",
     "@prisma/client": "^5.22.0",
+    "@upstash/ratelimit": "^2.2.4",
+    "@upstash/redis": "^1.41.1",
+    "@vercel/blob": "^2.9.0",
     "lucide-react": "^1.53.0",
     "next": "16.4.6",
     "pdfkit": "^0.21.0",

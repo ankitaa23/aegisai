@@ -2,15 +2,13 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { dbStore } from '@/lib/store';
 import { Artifact } from '@/lib/types/system';
-import { LocalStorageProvider } from '@/lib/storage';
+import { getStorageProvider } from '@/lib/storage';
 import { artifactUploadSchema, sanitizeFilename } from '@/lib/m1-validation';
 import {
   getDemoUser,
   isMemoryAssessmentInDemoWorkspace,
   demoAssessmentAccess,
 } from '@/lib/demoWorkspace';
-
-const storage = new LocalStorageProvider();
 
 export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const user = await getDemoUser();
@@ -113,8 +111,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       return NextResponse.json({ error: { message: 'Assessment not found' } }, { status: 404 });
     }
 
+    const storage = getStorageProvider();
     const filename = sanitizeFilename(payload.file.name);
-    const storageKey = await storage.uploadFile(Buffer.from(await rawFile.arrayBuffer()), filename);
+    const storageKey = await storage.uploadFile(
+      Buffer.from(await rawFile.arrayBuffer()),
+      filename,
+    );
 
     if (databaseAssessment) {
       try {

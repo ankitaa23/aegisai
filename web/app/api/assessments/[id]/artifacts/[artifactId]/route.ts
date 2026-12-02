@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { dbStore } from '@/lib/store';
 import { prisma } from '@/lib/prisma';
-import { LocalStorageProvider } from '@/lib/storage';
+import { getStorageProvider } from '@/lib/storage';
 import {
   getDemoUser,
   isMemoryArtifactInDemoWorkspace,
@@ -9,8 +9,6 @@ import {
   demoArtifactWhere,
   demoAssessmentAccess,
 } from '@/lib/demoWorkspace';
-
-const storage = new LocalStorageProvider();
 
 export async function DELETE(
   _request: NextRequest,
@@ -27,7 +25,7 @@ export async function DELETE(
       where: demoArtifactWhere(user.id, artifactId, assessmentId),
     });
     if (databaseArtifact) {
-      await storage.deleteFile(databaseArtifact.storageKey);
+      await getStorageProvider().deleteFile(databaseArtifact.storageKey);
       const deleted = await prisma.artifact.deleteMany({
         where: demoArtifactWhere(user.id, artifactId, assessmentId),
       });
@@ -50,7 +48,7 @@ export async function DELETE(
     // Attempt to delete physical file if on disk
     if (artifact.storageKey && !artifact.storageKey.startsWith('mock/')) {
       try {
-        await storage.deleteFile(artifact.storageKey);
+        await getStorageProvider().deleteFile(artifact.storageKey);
       } catch (err) {
         console.warn('Could not delete physical file:', err);
       }

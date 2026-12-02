@@ -156,6 +156,15 @@ class GlobalExplanationRequest(BaseModel):
     model_path: str | None = Field(
         default=None, description="Path to serialized .joblib / .pkl model"
     )
+    model_base64: str | None = Field(
+        default=None, description="Base64-encoded serialized .joblib / .pkl model bytes"
+    )
+    model_filename: str | None = Field(
+        default=None, description="Model filename with extension when using model_base64 or model_transfer_url"
+    )
+    model_transfer_url: str | None = Field(
+        default=None, description="Short-lived signed internal transfer URL for large models"
+    )
     target_column: str | None = Field(
         default=None, description="Target column to exclude from features"
     )
@@ -206,6 +215,15 @@ class LocalExplanationRequest(BaseModel):
     dataset_path: str | None = Field(default=None, description="Path to CSV dataset")
     csv_content: str | None = Field(default=None, description="Inline raw CSV string")
     model_path: str | None = Field(default=None, description="Path to serialized model")
+    model_base64: str | None = Field(
+        default=None, description="Base64-encoded serialized model bytes"
+    )
+    model_filename: str | None = Field(
+        default=None, description="Model filename with extension when using model_base64 or model_transfer_url"
+    )
+    model_transfer_url: str | None = Field(
+        default=None, description="Short-lived signed internal transfer URL for large models"
+    )
     target_column: str | None = Field(default=None, description="Target column to exclude")
     drop_columns: list[str] | None = Field(default=None, description="Columns to exclude")
     row_index: int = Field(default=0, description="Zero-based index of row in dataset to explain")

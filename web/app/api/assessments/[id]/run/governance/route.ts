@@ -4,7 +4,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
-import { getStorageRoot, LocalStorageProvider } from '@/lib/storage';
+import { getStorageProvider, getStorageRoot, isCloudStorageEnabled } from '@/lib/storage';
 import { LLMClient } from '@/lib/llm';
 import { buildControlAssessmentPlans, calculateGovernanceRisk } from '@/lib/mapping/engine';
 import { analyzeGovernanceDocumentation } from '@/lib/mapping/documentation';
@@ -33,7 +33,6 @@ const findingSchema = z.object({
   status: z.enum(['open', 'in_progress', 'resolved', 'accepted_risk']),
 });
 
-const storage = new LocalStorageProvider();
 const supportedDocumentationExtensions = new Set(['.md', '.txt']);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -69,12 +68,18 @@ async function loadDocumentation(artifacts: Array<{
       continue;
     }
 
+    if (isCloudStorageEnabled()) {
+      const contents = await getStorageProvider().getFile(artifact.storageKey);
+      documents.push({ filename: artifact.filename, text: contents.toString('utf8') });
+      continue;
+    }
+
     const resolvedStorageKey = path.resolve(artifact.storageKey);
     if (!resolvedStorageKey.startsWith(storageRoot)) {
       throw new Error(`Documentation artifact "${artifact.filename}" is outside configured storage.`);
     }
 
-    const contents = await storage.getFile(resolvedStorageKey);
+    const contents = await getStorageProvider().getFile(resolvedStorageKey);
     documents.push({ filename: artifact.filename, text: contents.toString('utf8') });
   }
 

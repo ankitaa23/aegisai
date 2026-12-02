@@ -31,6 +31,10 @@ vi.mock('@/lib/storage', () => ({
     uploadFile = mocks.uploadFile;
     deleteFile = mocks.deleteFile;
   },
+  getStorageProvider: () => ({
+    uploadFile: mocks.uploadFile,
+    deleteFile: mocks.deleteFile,
+  }),
 }));
 
 import { GET, POST } from './route';

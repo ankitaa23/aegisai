@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
   fetchMlService: vi.fn(),
   loadM3Assessment: vi.fn(),
   readM3Artifact: vi.fn(),
-  getM3ModelPath: vi.fn(),
+  readM3ModelPayload: vi.fn(),
   inferM3TargetColumn: vi.fn(),
   assertM3DatasetSize: vi.fn(),
   m3FailureMessage: vi.fn((_error: unknown, operation: string) => `${operation} failed safely.`),
@@ -33,7 +33,7 @@ vi.mock('@/lib/mlClient', async (importOriginal) => {
 
 vi.mock('@/lib/m3-analysis', () => ({
   assertM3DatasetSize: mocks.assertM3DatasetSize,
-  getM3ModelPath: mocks.getM3ModelPath,
+  readM3ModelPayload: mocks.readM3ModelPayload,
   inferM3TargetColumn: mocks.inferM3TargetColumn,
   loadM3Assessment: mocks.loadM3Assessment,
   m3FailureMessage: mocks.m3FailureMessage,
@@ -124,7 +124,10 @@ function setupAssessment() {
     llmConfig: null,
   });
   mocks.readM3Artifact.mockResolvedValue(Buffer.from('gender,hired\nFemale,1\nMale,0\n'));
-  mocks.getM3ModelPath.mockResolvedValue('trusted-model-path');
+  mocks.readM3ModelPayload.mockResolvedValue({
+    modelBase64: Buffer.from('fake-joblib-bytes').toString('base64'),
+    modelFilename: 'hr_model.joblib',
+  });
   mocks.inferM3TargetColumn.mockReturnValue('hired');
   mocks.assertM3DatasetSize.mockImplementation(() => undefined);
   mocks.findingDeleteMany.mockResolvedValue({ count: 0 });
@@ -176,10 +179,15 @@ describe('POST /api/assessments/[id]/run/explainability', () => {
       '/m3/explainability/global',
       expect.objectContaining({
         method: 'POST',
-        body: expect.stringContaining('"target_column":"hired"'),
+        body: expect.stringContaining('"model_base64":'),
       }),
       60000,
     );
+    const [, init] = mocks.fetchMlService.mock.calls[0] as [string, RequestInit];
+    const sentBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+    expect(sentBody.model_filename).toBe('hr_model.joblib');
+    expect(sentBody.model_path).toBeUndefined();
+    expect(sentBody.target_column).toBe('hired');
     expect(mocks.findingDeleteMany).toHaveBeenCalledWith({
       where: { assessmentId, module: 'M3', domain: 'explainability' },
     });
