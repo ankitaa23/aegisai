@@ -437,10 +437,7 @@ npm.cmd run lint
 npm.cmd run build
 ```
 
-The seed script also creates the `HR Recruitment AI` demo system and assessment
-if they do not already exist. The demo seed includes no documentation artifact;
-the analyzer will therefore report its six sections missing unless supported
-documentation is uploaded.
+The seed script also idempotently creates the `HR Recruitment AI` demo system, `hr-recruitment-assessment`, and four `sample_data/` artifacts including `hr_model_card.md` (`hr-recruitment-doc`) with deliberate governance documentation gaps for repeatable end-to-end testing. Documentation files are read via `getStorageProvider()` (`LocalStorageProvider` in dev or `VercelBlobStorageProvider` in cloud deployments), and `POST /api/assessments/[id]/run/governance` is governed by the `expensive` rate-limit policy (`10 req / 60 s`).
 
 ## 10. Limitations and non-goals
 
@@ -461,8 +458,8 @@ documentation is uploaded.
   their IDs may change. The optional LLM summary receives section labels only.
 - Control status and priority overrides persist across reruns and are not
   automatically cleared when finding data changes. Finding status changes do
-  not automatically rerun mapping, and the finding-status endpoint does not
-  recalculate the overall score.
+  not automatically rerun governance mapping, though `PATCH /api/assessments/[id]/findings/[findingId]`
+  transactionally recalculates and persists a new `ScoreSnapshot` (returning `503` if PostgreSQL is unavailable).
 - Evidence edits update note text without maintaining a version history.
 - **Known UI/catalog mismatch:** the selector currently compares the framework
   label `ISO/IEC 42001` with catalog records named `ISO/IEC 42001:2023`. Because

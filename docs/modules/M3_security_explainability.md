@@ -19,8 +19,8 @@ sequenceDiagram
     participant Store as StorageProvider
     participant ML as Stateless FastAPI M3
 
-    UI->>API: POST /run/security (authorization + authorizer + target choice)
-    API->>DB: Store consent metadata and queued SecurityScan
+    UI->>API: POST /run/security (authorized + target choice)
+    API->>DB: Store server-derived authorizedBy and queued SecurityScan
     API-->>UI: 202 Accepted + scan ID and polling URL
     Note over API: after() continues the bounded scan
     API->>ML: POST /m3/security-scan (fixed probes + registered target config)
@@ -42,16 +42,16 @@ sequenceDiagram
 
 Security scans use Next.js `after()` and a persisted `SecurityScan` record, allowing the initial request to return `202` while the UI polls for completion. This is not a durable external queue; deployment must support the configured `after()` route lifecycle and duration.
 
-The demo target is selected by default. When the user selects a live target, the web API reads the endpoint from the assessment's registered AI-system configuration; the browser cannot submit an arbitrary target URL. Global analysis reads the uploaded CSV and model artifact through the `StorageProvider` and passes the content/path to the ML service. The ML service does not persist data.
+The demo target is selected by default. When the user selects a live target, the web API reads the endpoint from the assessment's registered AI-system configuration; the browser cannot submit an arbitrary target URL. Global and local explainability read the uploaded CSV and model artifact through `getStorageProvider()` and transfer the model to `ml-service` server-side as `model_base64` (`<= 2.5 MB`) or a short-lived HMAC-signed `model_transfer_url` (`> 2.5 MB` up to `50 MB`, streamed via `GET /api/internal/artifacts/[id]/transfer` with `X-API-Key` and `ALLOWED_TRANSFER_ORIGINS` SSRF protection). All server-to-server ML requests send `X-API-Key` (`ML_SERVICE_API_KEY`) via `web/lib/mlClient.ts`, and `ml-service` enforces `CORS_ORIGINS`. The ML service does not persist data.
 
 ## 3. Data model
 
 - **Finding** uses the shared contract unchanged: `id`, `assessmentId`, `module`, `domain`, `checkId`, `title`, `description`, `severity`, `evidence`, `recommendation`, and `status`. Security and explainability runs replace findings only in their respective M3 domains; M2 findings are not removed.
-- **SecurityScan** records assessment, status, target type, self-reported `authorizedBy`, server-generated `authorizedAt`, risk, summary, and safe error text.
+- **SecurityScan** records assessment, status, target type, server-derived `authorizedBy` (`getDemoAuditActor(user)`), server-generated `authorizedAt`, risk, summary, and safe error text.
 - **SecurityTestResult** records test ID, category, OWASP and MITRE references, title, pass/fail, severity, sanitized evidence, and an optional finding ID.
 - **ExplainabilityResult** stores global risk, feature importances, explainer type, stability score, summary, and the most recent local explanation and row index.
 
-There is no authenticated-user/session identity in this flow. The authorizer name is self-reported and the timestamp is server-generated; the name is not verified against an account.
+There is no authenticated-user/session identity in this flow. The `authorizedBy` field is derived server-side from the active demo-workspace user (`getDemoAuditActor(user)`) rather than trusted from client input.
 
 ## 4. API
 
@@ -64,12 +64,11 @@ All web routes are scoped to an existing assessment.
 ```json
 {
   "authorized": true,
-  "authorizedBy": "Assessment Owner",
   "useMockTarget": true
 }
 ```
 
-The route returns `202 Accepted` with a `scanId` and `statusUrl`. Poll that URL, or call `GET /api/assessments/{assessmentId}/run/security?scanId={scanId}`. A GET without `scanId` returns the latest scan. The API rejects missing consent, an invalid authorizer name, a disabled M3 scope, or a live scan without a registered endpoint. It also rejects a second scan while one is queued or running.
+The route returns `202 Accepted` with a `scanId` and `statusUrl`. Poll that URL, or call `GET /api/assessments/{assessmentId}/run/security?scanId={scanId}`. A GET without `scanId` returns the latest scan. The API rejects missing consent, a disabled M3 scope, or a live scan without a registered endpoint, and ignores any client-supplied `authorizedBy` value in favor of `getDemoAuditActor(user)`. It also rejects a second scan while one is queued or running. `POST /run/security` and `POST /run/explainability` are subject to the `expensive` rate-limit policy (`10 req / 60 s`), while `GET` polling uses `general` (`60 req / 60 s`).
 
 ### Web API: global and local explainability
 
@@ -105,14 +104,16 @@ curl -X POST http://localhost:8000/m3/security-scan \
 
 To inspect the loaded catalog, call `GET http://localhost:8000/m3/testcases`.
 
-Global and local explanation requests use the following service endpoints. Paths are resolved by the ML service, and model loading must be enabled for a trusted model:
+Global and local explanation requests use the following service endpoints (authenticated with `X-API-Key` when `ML_SERVICE_API_KEY` is configured). The Next.js backend transfers models via `model_base64` (small models) or signed `model_transfer_url` (large models up to `50 MB`); arbitrary `model_path` traversal or paths outside permitted storage are rejected, and `ALLOW_MODEL_LOAD=true` must be enabled for a trusted model:
 
 ```bash
 curl -X POST http://localhost:8000/m3/explainability/global \
   -H "Content-Type: application/json" \
+  -H "X-API-Key: $ML_SERVICE_API_KEY" \
   -d '{
-    "dataset_path": "../sample_data/hr_recruitment.csv",
-    "model_path": "../sample_data/hr_model.joblib",
+    "csv_content": "...",
+    "model_base64": "...",
+    "model_filename": "hr_model.joblib",
     "target_column": "hired",
     "sensitive_attributes": ["gender", "age"],
     "top_n": 5
@@ -122,9 +123,11 @@ curl -X POST http://localhost:8000/m3/explainability/global \
 ```bash
 curl -X POST http://localhost:8000/m3/explainability/local \
   -H "Content-Type: application/json" \
+  -H "X-API-Key: $ML_SERVICE_API_KEY" \
   -d '{
-    "dataset_path": "../sample_data/hr_recruitment.csv",
-    "model_path": "../sample_data/hr_model.joblib",
+    "csv_content": "...",
+    "model_base64": "...",
+    "model_filename": "hr_model.joblib",
     "target_column": "hired",
     "row_index": 0,
     "top_n": 5
@@ -174,7 +177,7 @@ The current YAML files define **20 probes**: nine prompt-injection, six informat
 
 ### Safeguards
 
-- The web UI defaults to the built-in demo. Live scans require a checked authorization statement and a non-empty, self-reported authorizer name; the server records the consent time.
+- The web UI defaults to the built-in demo. Live scans and mock scans require an explicit authorization confirmation (`authorized: true`); the server derives `authorizedBy` via `getDemoAuditActor(user)` and records the consent timestamp.
 - Live target configuration is loaded server-side from the registered system, not supplied by the browser. The configured URL must use HTTP or HTTPS and must not embed credentials. The application does not enforce a host/IP allowlist; deployment network egress controls should restrict reachable destinations. Authentication header values and the registered system prompt are added to the web layer's redaction list.
 - The runner accepts only the supported test categories, enforces a hard maximum of 50 probes per scan, and pauses between requests. The web route sets a cap of 50 and a 0.02-second delay; bundled cases currently total 20.
 - HTTP target requests use a 10-second timeout and at most two retries after the first attempt.

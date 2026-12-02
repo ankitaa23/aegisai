@@ -27,7 +27,7 @@ flowchart TD
     User([Compliance Officer / AI Developer]) -->|Step 1: System Info| Wizard[Intake Wizard: /systems/new]
     Wizard -->|Step 2: Domain & Model Type| RiskHelper[EU AI Act Risk Suggestion Engine]
     RiskHelper -->|Suggested Tier + Rationale| Wizard
-    Wizard -->|Step 3: Drag & Drop Uploads| Storage[StorageProvider / Local Disk]
+    Wizard -->|Step 3: Drag & Drop Uploads| Storage[StorageProvider: Local Disk or Private Vercel Blob]
     Wizard -->|Step 4: Audit Scoping| API[POST /api/systems]
 
     API -->|Persist Metadata| DB[(PostgreSQL / In-Memory Store)]
@@ -196,12 +196,12 @@ npm run build
 ```
 Ensures TypeScript compilation and the Next.js production build complete successfully.
 
-### ML Service Health Test
+### ML Service Health & Same-Origin `/api/health`
 ```bash
 cd ml-service
 .\venv\Scripts\python -m pytest
 ```
-Verifies FastAPI health endpoints and pydantic schema compatibility.
+Verifies FastAPI health endpoints and pydantic schema compatibility. The web UI health page (`/health`) queries the same-origin `GET /api/health` route, which checks PostgreSQL (`SELECT 1`) and `ml-service` `/health` server-side so internal ML URLs and API keys are never exposed to the browser.
 
 ---
 
@@ -223,6 +223,7 @@ Verifies FastAPI health endpoints and pydantic schema compatibility.
 
 ## 8. Limitations & Future Work
 
-1. **Storage Provider:** Local disk storage provider is utilized in the current local development setup. Production deployments should attach an S3/GCS bucket via `StorageProvider`.
-2. **Asynchronous Large File Uploads:** Uploads currently use multi-part HTTP forms. Chunked parallel resumable uploads (via TUS protocol) are slated for future releases when multi-gigabyte models are submitted.
-3. **Demo mode:** Login and registration are presentation-only. API routes are unauthenticated and all visitors share one workspace; do not expose this deployment publicly or use it with sensitive data. See [demo-mode.md](../demo-mode.md).
+1. **Storage Provider (`LocalStorageProvider` & `VercelBlobStorageProvider`):** Local development uses `LocalStorageProvider` (`STORAGE_DIR="./storage"`). Production deployments on Vercel use `VercelBlobStorageProvider` (`STORAGE_PROVIDER=vercel_blob`, `BLOB_READ_WRITE_TOKEN`) with **private** Blob access (`access: 'private'`), failing closed if the token is missing rather than falling back to local disk. Authenticated artifact downloads stream through `GET /api/artifacts/[id]?download=1` with `Cache-Control: private, no-store`.
+2. **Upload & API Rate Limiting:** `web/proxy.ts` enforces Upstash Redis sliding-window rate limits (`upload` policy: `20 req / 60 s` on `POST /api/systems` and `POST /api/assessments/[id]/artifacts`) in production, failing closed (`503`) if Redis is unconfigured or unreachable.
+3. **Asynchronous Large File Uploads:** Uploads currently use multi-part HTTP forms. Chunked parallel resumable uploads are slated for future releases when multi-gigabyte models are submitted.
+4. **Demo mode:** Login and registration are presentation-only. API routes are unauthenticated and all visitors share one workspace (`web/lib/demoWorkspace.ts`); do not expose this deployment publicly or use it with sensitive data. See [demo-mode.md](../demo-mode.md).

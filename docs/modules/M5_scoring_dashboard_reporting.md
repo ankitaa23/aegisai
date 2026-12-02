@@ -45,12 +45,12 @@ flowchart LR
   M2Post --> M2Poll["Poll GET /run/data-risk?jobId=..."]
   M2Poll -->|"queued / running"| M2Poll
   M2Poll -->|"failed / timeout"| Abort["Stop & show error (no M4/Score)"]
-  M2Poll -->|"completed"| M3Exp["POST /run/explainability (M3 Explainability)"]
-  M3Exp --> M4Gov["POST /run/governance (M4 Governance)"]
-  M4Gov --> ScorePost["POST /score (M5 Risk Score)"]
+  M2Poll -->|"completed"| M3Par["Parallel: POST /run/explainability + opt-in POST /run/security (poll)"]
+  M3Par --> M4Gov["POST /run/governance (M4 Governance)"]
+  M4Gov --> ScorePost["POST /score (M5 Risk Score) -> PATCH completed"]
 ```
 
-> **Note:** `FullAssessmentRunner` invokes `POST /run/explainability` (**M3 Explainability**) and does **not** invoke `POST /run/security`. Security scanning requires explicit user authorization (`authorized: true`, `authorizedBy`, `useMockTarget`) on the **Security & Explainability** tab. Until a security scan completes, `security` remains `not_assessed`.
+> **Note:** `FullAssessmentRunner` includes an explicit opt-in checkbox (`Authorize controlled mock security scan (mock_vulnerable target only)`). When checked, it runs `M3 Explainability` and `M3 Mock Security` (with server-derived `authorizedBy`) in parallel (`Promise.all`), displays a `progressbar` and dismissible `ErrorToast` with `Retry` on failure, and marks the assessment `completed` via `PATCH /api/assessments/[id]`. When unchecked, `M3 Mock Security` is skipped and `security` remains `not_assessed`.
 
 ### Report Generation & History Comparison Flow
 
@@ -210,7 +210,7 @@ Environment variables (from `.env.example`):
 - `DATABASE_URL`: PostgreSQL connection string
 - `ML_SERVICE_URL`: FastAPI ML service URL (default `http://localhost:8000`)
 - `LLM_MODE`: `mock` (default, deterministic/offline-safe) or `live`
-- `STORAGE_DIR`, `M3_SERVICE_TOKEN`, `ALLOW_MODEL_LOAD`: artifact storage, ML service auth, and model-loading guard
+- `STORAGE_PROVIDER`, `STORAGE_DIR`, `BLOB_READ_WRITE_TOKEN`, `ML_SERVICE_API_KEY`, `ARTIFACT_TRANSFER_SECRET`, `M3_SERVICE_TOKEN`, `ALLOW_MODEL_LOAD`, `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`: see [.env.example](../../.env.example) and [DEPLOYMENT.md](../DEPLOYMENT.md) for the complete production environment-variable reference.
 
 Run tests and checks from `web/`:
 
@@ -241,4 +241,4 @@ npm run build
 - **Shared demo workspace:** Active endpoints use `web/lib/demoWorkspace.ts` (see [Demo mode](../demo-mode.md)); do not expose publicly without restoring user authentication.
 - **On-demand report generation:** Reports are computed on demand via `buildAuditReport()` rather than persisted in a dedicated `Report` database table.
 - **`dbStore` fallback limitations:** `computeAndPersistMemoryScore` marks `governance` as `not_assessed` because `dbStore` does not persist M4 `ControlAssessment` rows; `PATCH /api/assessments/[id]/findings/[findingId]` returns `503` when PostgreSQL is unavailable.
-- **Security scan authorization:** `FullAssessmentRunner` does not auto-run `POST /run/security`; users must explicitly authorize security scans on the **Security & Explainability** tab.
+- **Security scan authorization:** `FullAssessmentRunner` never runs `POST /run/security` unless the user explicitly checks the mock-target consent box (or triggers a scan on the **Security & Explainability** tab).

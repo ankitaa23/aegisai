@@ -26,7 +26,9 @@ sequenceDiagram
 
 The route stores a PostgreSQL `AnalysisJob` row and uses Next.js `after()` for post-response work; the UI polls the same endpoint until the job finishes. This avoids holding the initial request open while keeping status and chart metrics available after refresh. A database-backed job row is not a distributed queue: deployments must support Next.js `after()` for the configured route duration.
 
-The M2 service remains stateless. The web API reads uploaded artifact bytes through `StorageProvider` and sends CSV content to the ML service; only the web API persists findings and run metrics.
+The M2 service remains stateless. The web API reads uploaded artifact bytes through `getStorageProvider()` (`LocalStorageProvider` in development or `VercelBlobStorageProvider` with private Blob access in production) and sends CSV/model bytes to the ML service via `web/lib/mlClient.ts`, which attaches `X-API-Key` (`ML_SERVICE_API_KEY`) strictly server-side. `ml-service` enforces `X-API-Key` middleware and explicit `CORS_ORIGINS` allowlists in production (`ml-service/app/security.py`). Only the web API persists findings and run metrics.
+
+On the Next.js edge/proxy (`web/proxy.ts`), `POST /api/assessments/{assessmentId}/run/data-risk` is governed by the `expensive` rate-limit policy (`10 req / 60 s`), while `GET` status polling uses the `general` policy (`60 req / 60 s`).
 
 ## 3. Data model
 
