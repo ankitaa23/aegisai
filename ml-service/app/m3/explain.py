@@ -9,11 +9,17 @@ and surfaces explainability risks:
 - EXP-005: Missing model documentation / model card sections (Low)
 """
 
+import base64
 import io
+import os
 import re
+import tempfile
 import uuid
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
+import httpx
 import numpy as np
 import pandas as pd
 import shap
@@ -21,7 +27,12 @@ from scipy.stats import spearmanr
 from sklearn.inspection import permutation_importance
 from sklearn.pipeline import Pipeline
 
-from app.m2.config import SENSITIVE_PATTERNS, resolve_file_path
+from app.m2.config import (
+    ALLOWED_MODEL_EXTENSIONS,
+    MAX_MODEL_SIZE_BYTES,
+    SENSITIVE_PATTERNS,
+    resolve_file_path,
+)
 from app.m2.performance import safe_load_model
 from app.m3.config import (
     BOOTSTRAP_STABILITY_CORRELATION_THRESHOLD,
@@ -41,6 +52,7 @@ from app.m3.schemas import (
 )
 from app.m3.scoring import calculate_explainability_domain_risk
 from app.models import Finding, FindingEvidence
+from app.security import is_production_environment
 
 
 def load_dataset_from_request(
@@ -58,6 +70,151 @@ def load_dataset_from_request(
         return pd.read_csv(resolved)
 
     raise ValueError("Either 'dataset_path' or 'csv_content' must be provided.")
+
+
+def _validate_model_path(raw_path: str) -> Path:
+    """Ensure model_path stays within configured storage, sample_data, or test temp directories."""
+    if not raw_path or ".." in Path(raw_path).parts:
+        raise ValueError("Invalid model_path: path traversal is not permitted.")
+
+    resolved = resolve_file_path(raw_path).resolve()
+    repo_root = Path(__file__).resolve().parents[3]
+    allowed_roots: list[Path] = [
+        (repo_root / "sample_data").resolve(),
+        Path(os.getenv("STORAGE_DIR", "./storage")).resolve(),
+    ]
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        allowed_roots.append(Path(tempfile.gettempdir()).resolve())
+
+    if not any(resolved.is_relative_to(root) for root in allowed_roots):
+        raise ValueError("model_path is outside permitted storage directories.")
+
+    return resolved
+
+
+def _get_allowed_transfer_origins() -> set[str]:
+    raw = os.getenv("ALLOWED_TRANSFER_ORIGINS") or os.getenv("CORS_ORIGINS")
+    if raw is not None:
+        return {
+            item.strip().rstrip("/").lower()
+            for item in raw.split(",")
+            if item.strip() and item.strip() != "*"
+        }
+    if is_production_environment():
+        return set()
+    return {"http://localhost:3000", "http://127.0.0.1:3000"}
+
+
+def _validate_transfer_url(raw_url: str) -> str:
+    parsed = urlparse(raw_url.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("Invalid model_transfer_url.")
+    if parsed.username or parsed.password:
+        raise ValueError("model_transfer_url must not contain embedded credentials.")
+    if is_production_environment() and parsed.scheme != "https":
+        raise ValueError("model_transfer_url must use HTTPS in production.")
+
+    origin = f"{parsed.scheme}://{parsed.netloc}".lower()
+    allowed_origins = _get_allowed_transfer_origins()
+    if origin not in allowed_origins:
+        raise ValueError("model_transfer_url origin is not in ALLOWED_TRANSFER_ORIGINS.")
+    return raw_url.strip()
+
+
+def _load_model_from_transfer_url(raw_url: str, raw_filename: str | None) -> Any:
+    safe_name = Path((raw_filename or "").strip()).name
+    ext = Path(safe_name).suffix.lower()
+    if not safe_name or ext not in ALLOWED_MODEL_EXTENSIONS:
+        raise ValueError(
+            f"Unsupported model extension '{ext}'. Only {ALLOWED_MODEL_EXTENSIONS} are permitted."
+        )
+
+    validated_url = _validate_transfer_url(raw_url)
+    headers: dict[str, str] = {}
+    api_key = (os.getenv("ML_SERVICE_API_KEY") or "").strip()
+    if api_key:
+        headers["X-API-Key"] = api_key
+
+    timeout = httpx.Timeout(connect=5.0, read=30.0, write=10.0, pool=5.0)
+    with tempfile.TemporaryDirectory(prefix="aegis-m3-") as tmp_dir:
+        tmp_path = Path(tmp_dir) / safe_name
+        total_bytes = 0
+        try:
+            with (
+                httpx.Client(timeout=timeout, follow_redirects=False) as client,
+                client.stream("GET", validated_url, headers=headers) as response,
+            ):
+                    if response.status_code != 200:
+                        raise ValueError(
+                            f"Artifact transfer failed with status {response.status_code}."
+                        )
+                    with open(tmp_path, "wb") as fh:
+                        for chunk in response.iter_bytes():
+                            if not chunk:
+                                continue
+                            total_bytes += len(chunk)
+                            if total_bytes > MAX_MODEL_SIZE_BYTES:
+                                raise ValueError(
+                                    f"Downloaded model exceeds maximum allowable size ({MAX_MODEL_SIZE_BYTES} bytes)."
+                                )
+                            fh.write(chunk)
+        except httpx.TimeoutException as exc:
+            raise ValueError("Artifact transfer timed out.") from exc
+        except httpx.HTTPError as exc:
+            raise ValueError("Artifact transfer failed due to a network error.") from exc
+
+        if total_bytes == 0:
+            raise ValueError("Downloaded model artifact is empty.")
+
+        return safe_load_model(tmp_path, filename=safe_name)
+
+
+def load_model_from_request(
+    request: GlobalExplanationRequest | LocalExplanationRequest,
+) -> Any:
+    """Load a model from signed transfer URL, base64 bytes, or permitted local model_path."""
+    if request.model_transfer_url is not None:
+        return _load_model_from_transfer_url(request.model_transfer_url, request.model_filename)
+
+    if request.model_base64 is not None:
+        raw_name = (request.model_filename or "").strip()
+        safe_name = Path(raw_name).name
+        ext = Path(safe_name).suffix.lower()
+        if not safe_name or ext not in ALLOWED_MODEL_EXTENSIONS:
+            raise ValueError(
+                f"Unsupported model extension '{ext}'. Only {ALLOWED_MODEL_EXTENSIONS} are permitted."
+            )
+
+        max_encoded_len = (MAX_MODEL_SIZE_BYTES * 4) // 3 + 64
+        if len(request.model_base64) > max_encoded_len:
+            raise ValueError(
+                f"Model payload exceeds maximum allowable size ({MAX_MODEL_SIZE_BYTES} bytes)."
+            )
+
+        try:
+            model_bytes = base64.b64decode(request.model_base64, validate=True)
+        except Exception as exc:
+            raise ValueError("Invalid base64-encoded model payload.") from exc
+
+        if not model_bytes:
+            raise ValueError("Model payload is empty.")
+
+        if len(model_bytes) > MAX_MODEL_SIZE_BYTES:
+            raise ValueError(
+                f"Model file size ({len(model_bytes)} bytes) exceeds maximum allowable size "
+                f"({MAX_MODEL_SIZE_BYTES} bytes)."
+            )
+
+        with tempfile.TemporaryDirectory(prefix="aegis-m3-") as tmp_dir:
+            tmp_path = Path(tmp_dir) / safe_name
+            tmp_path.write_bytes(model_bytes)
+            return safe_load_model(tmp_path, filename=safe_name)
+
+    if not request.model_path:
+        raise ValueError("Either model_base64 or model_path is required for explainability analysis.")
+
+    validated_path = _validate_model_path(request.model_path)
+    return safe_load_model(validated_path)
 
 
 def prepare_features(
@@ -333,11 +490,8 @@ def explain_global(request: GlobalExplanationRequest) -> GlobalExplanationRespon
     X_sample = X.iloc[:n_sample]
 
     # 2. Load model
-    if not request.model_path:
-        raise ValueError("model_path is required for SHAP explainability analysis.")
-
     try:
-        model = safe_load_model(request.model_path)
+        model = load_model_from_request(request)
     except Exception as exc:
         raise ValueError(f"Failed to load model: {exc}") from exc
 
@@ -552,10 +706,7 @@ def explain_local(request: LocalExplanationRequest) -> LocalExplanationResponse:
     target_row = X.iloc[[row_idx]]
 
     # 2. Load model
-    if not request.model_path:
-        raise ValueError("model_path is required for local prediction explanation.")
-
-    model = safe_load_model(request.model_path)
+    model = load_model_from_request(request)
 
     # 3. Model prediction
     pred_val = model.predict(target_row)[0]

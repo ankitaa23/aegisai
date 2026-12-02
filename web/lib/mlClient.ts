@@ -15,11 +15,20 @@ export async function fetchMlService<T>(
   options: RequestInit = {},
   timeoutMs = 10000,
 ): Promise<T> {
+  if (typeof window !== 'undefined') {
+    throw new Error('fetchMlService must only be called from server-side code.');
+  }
+
   const url = `${ML_SERVICE_URL}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeoutMs);
   const headers = new Headers(options.headers);
   const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
+  const apiKey = process.env.ML_SERVICE_API_KEY?.trim();
+
+  if (apiKey && !headers.has('X-API-Key')) {
+    headers.set('X-API-Key', apiKey);
+  }
 
   if (isFormData) {
     headers.delete('Content-Type');

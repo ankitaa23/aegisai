@@ -1,11 +1,10 @@
 import { randomUUID } from 'crypto';
-import * as path from 'path';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { dbStore } from '@/lib/store';
 import { AiSystem, Assessment, Artifact } from '@/lib/types/system';
 import { suggestRiskTier } from '@/lib/riskHelper';
-import { LocalStorageProvider } from '@/lib/storage';
+import { getStorageProvider } from '@/lib/storage';
 import {
   artifactUploadSchema,
   artifactKindEnum,
@@ -60,9 +59,9 @@ const createSystemApiSchema = z.object({
     .optional(),
 }).strict();
 
-const storage = new LocalStorageProvider(
-  process.env.STORAGE_DIR || path.join(process.cwd(), 'storage'),
-);
+function getStorage() {
+  return getStorageProvider();
+}
 
 function sanitizeSystem<
   T extends { llmConfig?: unknown; createdByUserId?: string | null },
@@ -247,6 +246,7 @@ export async function POST(request: NextRequest) {
       uploads.push({ file: rawFile, kind: metadata.kind, mime: fileType, filename });
     }
 
+    const storage = getStorage();
     const artifacts: Artifact[] = [];
     for (const upload of uploads) {
       const { file, kind, mime, filename } = upload;
@@ -389,7 +389,10 @@ export async function POST(request: NextRequest) {
     );
   } catch (error) {
     console.error('Error creating AI system:', error);
-    await Promise.all(uploadedStorageKeys.map((storageKey) => storage.deleteFile(storageKey)));
+    if (uploadedStorageKeys.length > 0) {
+      const storage = getStorage();
+      await Promise.all(uploadedStorageKeys.map((storageKey) => storage.deleteFile(storageKey)));
+    }
     return NextResponse.json(
       { error: 'Internal server error creating AI system' },
       { status: 500 }

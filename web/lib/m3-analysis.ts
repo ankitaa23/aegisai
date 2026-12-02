@@ -2,7 +2,8 @@ import { access, readFile } from 'fs/promises';
 import path from 'path';
 import { prisma } from '@/lib/prisma';
 import { dbStore } from '@/lib/store';
-import { getStorageRoot, LocalStorageProvider } from '@/lib/storage';
+import { getStorageProvider, getStorageRoot, isCloudStorageEnabled } from '@/lib/storage';
+import { buildArtifactTransferUrl } from '@/lib/artifactTransfer';
 import { z } from 'zod';
 
 export interface M3Artifact {
@@ -21,8 +22,10 @@ export interface M3Assessment {
   llmConfig: unknown;
 }
 
-const storage = new LocalStorageProvider();
 const MAX_DATASET_BYTES = 100 * 1024 * 1024;
+const MAX_MODEL_BYTES = 50 * 1024 * 1024;
+const INLINE_MODEL_BYTE_LIMIT = Math.floor(2.5 * 1024 * 1024);
+const ALLOWED_MODEL_EXTENSIONS = new Set(['.joblib', '.pkl', '.pickle']);
 const registeredLlmConfigSchema = z.object({
   endpointUrl: z.string().trim().min(1),
   authHeaderName: z.string().optional(),
@@ -98,15 +101,21 @@ export async function loadM3Assessment(assessmentId: string): Promise<M3Assessme
 }
 
 export async function readM3Artifact(artifact: M3Artifact): Promise<Buffer> {
+  if (isCloudStorageEnabled()) {
+    return getStorageProvider().getFile(artifact.storageKey);
+  }
+
   const resolved = path.resolve(artifact.storageKey);
   const storageRoot = `${getStorageRoot()}${path.sep}`;
   if (resolved.startsWith(storageRoot)) {
-    return storage.getFile(resolved);
+    return getStorageProvider().getFile(resolved);
   }
 
   const isSeededHrArtifact =
-    (artifact.id === 'art-hr-ds-01' && artifact.filename === 'hr_recruitment.csv') ||
-    (artifact.id === 'art-hr-mdl-01' && artifact.filename === 'hr_model.joblib');
+    ((artifact.id === 'art-hr-ds-01' || artifact.id === 'hr-recruitment-dataset') &&
+      artifact.filename === 'hr_recruitment.csv') ||
+    ((artifact.id === 'art-hr-mdl-01' || artifact.id === 'hr-recruitment-model') &&
+      artifact.filename === 'hr_model.joblib');
   if (isSeededHrArtifact) {
     return readFile(path.resolve(process.cwd(), '..', 'sample_data', artifact.filename));
   }
@@ -118,6 +127,61 @@ export function assertM3DatasetSize(dataset: Buffer) {
   if (dataset.byteLength > MAX_DATASET_BYTES) {
     throw new Error('The dataset exceeds the 100 MB explainability limit. Upload a smaller CSV.');
   }
+}
+
+export async function readM3ModelPayload(
+  artifact: M3Artifact & { size?: number },
+  assessmentId?: string,
+): Promise<{
+  modelBase64?: string;
+  modelTransferUrl?: string;
+  modelFilename: string;
+}> {
+  const modelFilename = path.basename(artifact.filename || 'model.joblib');
+  const ext = path.extname(modelFilename).toLowerCase();
+  if (!ALLOWED_MODEL_EXTENSIONS.has(ext)) {
+    throw new Error(
+      `Unsupported model format "${ext || 'unknown'}". Explainability requires a .joblib, .pkl, or .pickle model.`,
+    );
+  }
+
+  if (
+    assessmentId &&
+    typeof artifact.size === 'number' &&
+    artifact.size > INLINE_MODEL_BYTE_LIMIT
+  ) {
+    if (artifact.size > MAX_MODEL_BYTES) {
+      throw new Error(
+        `Model artifact "${modelFilename}" exceeds the 50 MB explainability limit.`,
+      );
+    }
+    return {
+      modelTransferUrl: buildArtifactTransferUrl(artifact.id, assessmentId),
+      modelFilename,
+    };
+  }
+
+  const modelBytes = await readM3Artifact(artifact);
+  if (modelBytes.byteLength === 0) {
+    throw new Error(`Model artifact "${modelFilename}" is empty.`);
+  }
+  if (modelBytes.byteLength > MAX_MODEL_BYTES) {
+    throw new Error(
+      `Model artifact "${modelFilename}" exceeds the 50 MB explainability limit.`,
+    );
+  }
+
+  if (assessmentId && modelBytes.byteLength > INLINE_MODEL_BYTE_LIMIT) {
+    return {
+      modelTransferUrl: buildArtifactTransferUrl(artifact.id, assessmentId),
+      modelFilename,
+    };
+  }
+
+  return {
+    modelBase64: modelBytes.toString('base64'),
+    modelFilename,
+  };
 }
 
 export async function getM3ModelPath(artifact: M3Artifact): Promise<string> {

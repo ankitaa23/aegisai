@@ -6,7 +6,7 @@ import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
 import { dbStore } from '@/lib/store';
-import { LocalStorageProvider } from '@/lib/storage';
+import { getStorageProvider } from '@/lib/storage';
 import { fetchMlService, MlServiceError } from '@/lib/mlClient';
 import type { DataRiskJob, DataRiskMetrics } from '@/lib/types/data-risk';
 import type { Finding } from '@/lib/types/finding';
@@ -18,8 +18,6 @@ import {
 } from '@/lib/demoWorkspace';
 
 export const maxDuration = 60;
-
-const storage = new LocalStorageProvider();
 
 const findingSchema = z.object({
   id: z.uuid(),
@@ -284,7 +282,7 @@ function inferTargetColumn(columns: string[], requested?: string): string | null
 
 async function readArtifact(artifact: ArtifactRecord): Promise<Buffer> {
   try {
-    return await storage.getFile(artifact.storageKey);
+    return await getStorageProvider().getFile(artifact.storageKey);
   } catch (error) {
     const isSeededHrArtifact =
       (artifact.id === 'art-hr-ds-01' && artifact.filename === 'hr_recruitment.csv') ||

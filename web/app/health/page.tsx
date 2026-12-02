@@ -1,18 +1,43 @@
-"use client";
+'use client';
 
-import { useEffect, useState } from "react";
-import { fetchMlService } from "../../lib/mlClient";
+import { useEffect, useState } from 'react';
+
+interface HealthApiResponse {
+  status?: string;
+  services?: {
+    database?: { status?: string };
+    mlService?: { status?: string };
+  };
+}
 
 export default function HealthPage() {
-  const [mlStatus, setMlStatus] = useState<string>("Checking...");
-  const [dbStatus, setDbStatus] = useState<string>("Checking...");
+  const [mlStatus, setMlStatus] = useState<string>('Checking...');
+  const [dbStatus, setDbStatus] = useState<string>('Checking...');
 
   useEffect(() => {
-    fetchMlService<{status: string}>("/health")
-      .then((res: {status: string}) => setMlStatus(res.status))
-      .catch((err: Error) => setMlStatus("Error: " + err.message));
+    let active = true;
 
-    setTimeout(() => setDbStatus("ok"), 500);
+    fetch('/api/health')
+      .then(async (response) => {
+        if (!response.ok) {
+          throw new Error(`Health endpoint returned ${response.status}`);
+        }
+        return (await response.json()) as HealthApiResponse;
+      })
+      .then((payload) => {
+        if (!active) return;
+        setMlStatus(payload.services?.mlService?.status ?? 'unavailable');
+        setDbStatus(payload.services?.database?.status ?? 'unavailable');
+      })
+      .catch(() => {
+        if (!active) return;
+        setMlStatus('unavailable');
+        setDbStatus('unavailable');
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   return (
@@ -26,8 +51,12 @@ export default function HealthPage() {
         <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
           <div className="flex justify-between items-center">
             <h3 className="font-semibold text-slate-800">ML Service (FastAPI)</h3>
-            <span className={`px-2 py-1 rounded text-xs font-medium ${mlStatus === 'ok' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
-              {mlStatus === 'ok' ? 'Online' : 'Offline / Error'}
+            <span
+              className={`px-2 py-1 rounded text-xs font-medium ${
+                mlStatus === 'ok' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'
+              }`}
+            >
+              {mlStatus === 'ok' ? 'Online' : mlStatus === 'Checking...' ? 'Checking' : 'Offline / Error'}
             </span>
           </div>
           <p className="text-sm text-slate-500 mt-2">Provides ML models, SHAP, fairness metrics.</p>
@@ -39,8 +68,12 @@ export default function HealthPage() {
         <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
           <div className="flex justify-between items-center">
             <h3 className="font-semibold text-slate-800">Database (PostgreSQL)</h3>
-            <span className={`px-2 py-1 rounded text-xs font-medium ${dbStatus === 'ok' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
-              {dbStatus === 'ok' ? 'Online' : 'Checking'}
+            <span
+              className={`px-2 py-1 rounded text-xs font-medium ${
+                dbStatus === 'ok' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'
+              }`}
+            >
+              {dbStatus === 'ok' ? 'Online' : dbStatus === 'Checking...' ? 'Checking' : 'Offline / Error'}
             </span>
           </div>
           <p className="text-sm text-slate-500 mt-2">Stores systems, assessments, and findings.</p>
