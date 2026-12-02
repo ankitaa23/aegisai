@@ -2,11 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { dbStore } from '@/lib/store';
 import {
-  getAuthenticatedUser,
-  isMemoryAssessmentOwned,
-  ownedAssessmentWhere,
-  unauthorizedResponse,
-} from '@/lib/authz';
+  getDemoUser,
+  isMemoryAssessmentInDemoWorkspace,
+  demoAssessmentWhere,
+} from '@/lib/demoWorkspace';
 
 interface ReportData {
   id: string;
@@ -135,7 +134,7 @@ function reportPdfLines(report: ReportData) {
 
 async function loadReport(userId: string, id: string): Promise<ReportData | null> {
   const assessment = await prisma.assessment.findFirst({
-    where: ownedAssessmentWhere(userId, id),
+    where: demoAssessmentWhere(userId, id),
     include: {
       aiSystem: { select: { name: true, domainContext: true, modelType: true, riskTier: true } },
       findings: true,
@@ -159,7 +158,7 @@ function loadMemoryReport(userId: string, id: string): ReportData | null {
   if (
     !assessment ||
     assessment.status !== 'completed' ||
-    !isMemoryAssessmentOwned(userId, assessment.id)
+    !isMemoryAssessmentInDemoWorkspace(userId, assessment.id)
   ) {
     return null;
   }
@@ -184,15 +183,14 @@ function loadMemoryReport(userId: string, id: string): ReportData | null {
 }
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const user = await getAuthenticatedUser();
-  if (!user) return unauthorizedResponse();
+  const user = await getDemoUser();
 
   const { id } = await params;
   let report: ReportData | null;
   try {
     report = await loadReport(user.id, id);
   } catch (error) {
-    console.warn('Unable to load report from PostgreSQL; checking owned local records.', error);
+    console.warn('Unable to load report from PostgreSQL; checking shared local records.', error);
     report = loadMemoryReport(user.id, id);
   }
 

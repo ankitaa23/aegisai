@@ -3,7 +3,6 @@
 import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { signOut, useSession } from 'next-auth/react';
 import {
   LayoutGrid,
   Plus,
@@ -15,9 +14,6 @@ import {
 
 export function Sidebar() {
   const pathname = usePathname();
-  const { data: session } = useSession();
-  const displayName = session?.user?.name || session?.user?.email || 'Signed-in user';
-  const initial = displayName.trim().charAt(0).toUpperCase() || 'U';
 
   const navItems = [
     {
@@ -113,17 +109,11 @@ export function Sidebar() {
       {/* User Workspace Profile Footer */}
       <div className="p-4 mx-3 mb-4 rounded-xl bg-black/15 border border-white/10 flex items-center gap-3">
         <div className="w-9 h-9 rounded-full bg-[#F7F2EB] text-[#380914] font-bold text-sm flex items-center justify-center shrink-0 shadow-xs">
-          {initial}
+          D
         </div>
         <div className="truncate">
-          <p className="text-sm font-semibold text-white truncate">{displayName}</p>
-          <button
-            type="button"
-            onClick={() => signOut({ redirectTo: '/login' })}
-            className="text-[11px] text-[#D8BCC3] hover:text-white underline underline-offset-2"
-          >
-            Sign out
-          </button>
+          <p className="text-sm font-semibold text-white truncate">Demo workspace</p>
+          <p className="text-[11px] text-[#D8BCC3]">Local demo only - no private data</p>
         </div>
       </div>
     </aside>

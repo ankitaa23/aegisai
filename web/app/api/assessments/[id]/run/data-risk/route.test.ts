@@ -6,7 +6,6 @@ import { GET, POST } from './route';
 
 const mocks = vi.hoisted(() => ({
   scheduled: [] as Array<() => Promise<void>>,
-  auth: vi.fn(),
   fetchMlService: vi.fn(),
   assessmentFindUnique: vi.fn(),
   assessmentFindFirst: vi.fn(),
@@ -20,7 +19,10 @@ const mocks = vi.hoisted(() => ({
   transaction: vi.fn(),
 }));
 
-vi.mock('@/auth', () => ({ auth: mocks.auth }));
+vi.mock('@/lib/demoWorkspace', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/demoWorkspace')>(),
+  getDemoUser: async () => ({ id: 'user-a' }),
+}));
 
 vi.mock('next/server', async (importOriginal) => {
   const actual = await importOriginal<typeof import('next/server')>();
@@ -134,7 +136,6 @@ function fairnessResponse() {
 describe('POST /api/assessments/[id]/run/data-risk', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.auth.mockResolvedValue({ user: { id: 'user-a' } });
     mocks.scheduled.length = 0;
     setAssessmentFixture();
   });
@@ -335,7 +336,6 @@ describe('POST /api/assessments/[id]/run/data-risk', () => {
 describe('GET /api/assessments/[id]/run/data-risk', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.auth.mockResolvedValue({ user: { id: 'user-a' } });
     mocks.scheduled.length = 0;
   });
 
@@ -353,20 +353,19 @@ describe('GET /api/assessments/[id]/run/data-risk', () => {
     expect(await response.json()).toEqual({ data: null });
   });
 
-  it('rejects unauthenticated and cross-user requests before starting analysis', async () => {
-    const request = new NextRequest(`http://localhost/api/assessments/${assessmentId}/run/data-risk`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{}',
-    });
-
-    mocks.auth.mockResolvedValueOnce(null);
-    const unauthenticated = await POST(request, { params: Promise.resolve({ id: assessmentId }) });
-    expect(unauthenticated.status).toBe(401);
-
+  it('does not start analysis for an assessment that does not exist', async () => {
     mocks.assessmentFindFirst.mockResolvedValueOnce(null);
-    const crossUser = await POST(request, { params: Promise.resolve({ id: assessmentId }) });
-    expect(crossUser.status).toBe(404);
+
+    const response = await POST(
+      new NextRequest(`http://localhost/api/assessments/${assessmentId}/run/data-risk`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      }),
+      { params: Promise.resolve({ id: assessmentId }) },
+    );
+
+    expect(response.status).toBe(404);
     expect(mocks.fetchMlService).not.toHaveBeenCalled();
     expect(mocks.analysisJobCreate).not.toHaveBeenCalled();
     expect(mocks.findingDeleteMany).not.toHaveBeenCalled();

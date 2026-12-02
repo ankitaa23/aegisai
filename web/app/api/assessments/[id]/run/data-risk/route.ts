@@ -12,11 +12,10 @@ import type { DataRiskJob, DataRiskMetrics } from '@/lib/types/data-risk';
 import type { Finding } from '@/lib/types/finding';
 import type { AssessmentStatus } from '@/lib/types/system';
 import {
-  getAuthenticatedUser,
+  getDemoUser,
   notFoundResponse,
-  ownedAssessmentAccess,
-  unauthorizedResponse,
-} from '@/lib/authz';
+  demoAssessmentAccess,
+} from '@/lib/demoWorkspace';
 
 export const maxDuration = 60;
 
@@ -622,11 +621,10 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const user = await getAuthenticatedUser();
-  if (!user) return unauthorizedResponse();
+  const user = await getDemoUser();
 
   const { id: assessmentId } = await params;
-  const accessError = await ownedAssessmentAccess(user.id, assessmentId);
+  const accessError = await demoAssessmentAccess(user.id, assessmentId);
   if (accessError) return accessError;
 
   let body: unknown;
@@ -788,11 +786,10 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const user = await getAuthenticatedUser();
-  if (!user) return unauthorizedResponse();
+  const user = await getDemoUser();
 
   const { id: assessmentId } = await params;
-  const accessError = await ownedAssessmentAccess(user.id, assessmentId);
+  const accessError = await demoAssessmentAccess(user.id, assessmentId);
   if (accessError) return accessError;
 
   const jobId = request.nextUrl.searchParams.get('jobId');

@@ -27,13 +27,11 @@ cp .env.example .env
 cp .env.example web/.env
 ```
 
-Configure Google OAuth in `web/.env` before signing in. Create an OAuth 2.0
-Web application client in Google Cloud Console and add
-`http://localhost:3000/api/auth/callback/google` as an authorized redirect URI.
-Set `AUTH_SECRET`, `AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET`, and `AUTH_URL` using
-server-side values; do not expose credentials through `NEXT_PUBLIC_` variables.
-See [Google authentication and ownership](docs/google-auth-and-ownership.md)
-for production setup and migration requirements.
+The login and registration pages are presentation-only. Any entered details are
+discarded when submitted; the app uses one shared demo workspace and does not
+authenticate users. **Do not expose this demo deployment publicly or use it with
+sensitive data:** its API routes are unauthenticated. See
+[Demo mode](docs/demo-mode.md) for limitations and deployment guidance.
 
 ### 3. Web UI (Next.js)
 ```bash
@@ -42,6 +40,10 @@ npm install
 npx prisma migrate deploy
 npm run dev
 ```
+If an existing, non-empty database has no Prisma migration history, `migrate deploy`
+will stop with `P3005`. Do not reset the database or mark migrations as applied
+without verifying the live schema; establish a safe baseline first (see
+[Demo mode](docs/demo-mode.md)).
 
 ### 4. ML Service (FastAPI)
 Open a new terminal and run:
@@ -68,4 +70,4 @@ uvicorn app.main:app --reload
 | M2 | Data & Model Risk | Completed ([Docs](docs/modules/M2_data_model_risk.md)) |
 | M3 | Security & Explainability | Completed ([Docs](docs/modules/M3_security_explainability.md)) |
 | M4 | Governance Mapping | Skeleton |
-| M5 | Scoring/Dashboard/Reporting | Partial (owner-scoped reports and exports) |
+| M5 | Scoring/Dashboard/Reporting | Partial (shared demo workspace reports and exports) |

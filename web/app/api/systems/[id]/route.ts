@@ -6,12 +6,11 @@ import { maskLlmConfig } from '@/lib/m1-validation';
 import { getSuggestedRiskTier } from '@/lib/risk-tier';
 import { z } from 'zod';
 import {
-  getAuthenticatedUser,
+  getDemoUser,
   notFoundResponse,
-  ownedSystemAccess,
-  ownedSystemWhere,
-  unauthorizedResponse,
-} from '@/lib/authz';
+  demoSystemAccess,
+  demoSystemWhere,
+} from '@/lib/demoWorkspace';
 import { modelTypeEnum, riskTierEnum } from '@/lib/m1-validation';
 
 const updateSystemSchema = z.object({
@@ -39,17 +38,16 @@ function serializeSystem<
 }
 
 export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const user = await getAuthenticatedUser();
-  if (!user) return unauthorizedResponse();
+  const user = await getDemoUser();
 
   try {
     const { id } = await params;
-    const accessError = await ownedSystemAccess(user.id, id);
+    const accessError = await demoSystemAccess(user.id, id);
     if (accessError) return accessError;
 
     try {
       const system = await prisma.aiSystem.findUnique({
-        where: { id, createdByUserId: user.id },
+        where: { id },
         include: {
           assessments: {
             include: {
@@ -64,11 +62,11 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
       if (!system) return notFoundResponse('System');
       return NextResponse.json({ data: serializeSystem(system) });
     } catch (error) {
-      console.warn('PostgreSQL unavailable; checking the owned in-memory system store.', error);
+      console.warn('PostgreSQL unavailable; checking the shared in-memory demo store.', error);
     }
 
     const memorySystem = dbStore.systems.get(id);
-    if (!memorySystem || memorySystem.createdByUserId !== user.id) {
+    if (!memorySystem) {
       return notFoundResponse('System');
     }
     const assessments = Array.from(dbStore.assessments.values())
@@ -87,7 +85,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
       }),
     });
   } catch (error) {
-    console.error('Unable to retrieve owned AI system.', error);
+    console.error('Unable to retrieve AI system from the demo workspace.', error);
     return NextResponse.json(
       { error: { message: 'Unable to retrieve AI system.' } },
       { status: 503 },
@@ -96,12 +94,11 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
 }
 
 export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const user = await getAuthenticatedUser();
-  if (!user) return unauthorizedResponse();
+  const user = await getDemoUser();
 
   try {
     const { id } = await params;
-    const accessError = await ownedSystemAccess(user.id, id);
+    const accessError = await demoSystemAccess(user.id, id);
     if (accessError) return accessError;
 
     const parsedBody = updateSystemSchema.safeParse(await request.json());
@@ -115,7 +112,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     const { llmConfig, ...systemFields } = body;
 
     const existing = await prisma.aiSystem.findFirst({
-      where: ownedSystemWhere(user.id, id),
+      where: demoSystemWhere(user.id, id),
     });
     if (!existing) return notFoundResponse('System');
 
@@ -129,7 +126,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
         : existing.riskTier);
 
     const updated = await prisma.aiSystem.update({
-      where: { id, createdByUserId: user.id },
+      where: { id },
       data: {
         ...systemFields,
         ...(llmConfig === undefined
@@ -140,7 +137,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     });
     return NextResponse.json({ data: serializeSystem(updated) });
   } catch (error) {
-    console.error('Unable to update owned AI system.', error);
+    console.error('Unable to update AI system in the demo workspace.', error);
     return NextResponse.json(
       { error: { message: 'Unable to update AI system.' } },
       { status: 503 },
@@ -149,21 +146,20 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
 }
 
 export async function DELETE(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const user = await getAuthenticatedUser();
-  if (!user) return unauthorizedResponse();
+  const user = await getDemoUser();
 
   try {
     const { id } = await params;
-    const accessError = await ownedSystemAccess(user.id, id);
+    const accessError = await demoSystemAccess(user.id, id);
     if (accessError) return accessError;
 
     const deleted = await prisma.aiSystem.deleteMany({
-      where: ownedSystemWhere(user.id, id),
+      where: demoSystemWhere(user.id, id),
     });
     if (deleted.count === 0) return notFoundResponse('System');
     return NextResponse.json({ success: true });
   } catch (error) {
-    console.error('Unable to delete owned AI system.', error);
+    console.error('Unable to delete AI system from the demo workspace.', error);
     return NextResponse.json(
       { error: { message: 'Unable to delete AI system.' } },
       { status: 503 },

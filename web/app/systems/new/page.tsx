@@ -2,7 +2,6 @@
 
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { useSession } from 'next-auth/react';
 import { useForm, useWatch } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
@@ -59,10 +58,7 @@ const SENSITIVE_ATTRIBUTE_OPTIONS = [
 
 export default function NewSystemWizardPage() {
   const router = useRouter();
-  const { data: session } = useSession();
-  const draftKey = session?.user?.id
-    ? `${LOCAL_STORAGE_KEY}:${session.user.id}`
-    : null;
+  const draftKey = LOCAL_STORAGE_KEY;
   const [currentStep, setCurrentStep] = useState<number>(1);
   const [maxAccessibleStep, setMaxAccessibleStep] = useState<number>(1);
   const [loadedDraftKey, setLoadedDraftKey] = useState<string | null>(null);
@@ -127,7 +123,6 @@ export default function NewSystemWizardPage() {
   // Browser storage is only available after hydration, so restore the saved UI state here.
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
-    if (!draftKey) return;
     try {
       const saved = localStorage.getItem(draftKey);
       if (saved) {
@@ -184,7 +179,7 @@ export default function NewSystemWizardPage() {
   const watchedStep2 = useWatch({ control: step2Form.control });
   const watchedStep4 = useWatch({ control: step4Form.control });
   useEffect(() => {
-    if (!draftKey || loadedDraftKey !== draftKey) return;
+    if (loadedDraftKey !== draftKey) return;
     try {
       const persistFileMetadata = (files: UploadedFileItem[]) =>
         files.map((item) => ({

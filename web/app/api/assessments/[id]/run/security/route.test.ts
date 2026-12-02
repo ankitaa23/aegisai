@@ -5,7 +5,6 @@ import { GET, POST } from './route';
 
 const mocks = vi.hoisted(() => ({
   scheduled: [] as Array<() => Promise<void>>,
-  auth: vi.fn(),
   fetchMlService: vi.fn(),
   assessmentFindUnique: vi.fn(),
   assessmentFindFirst: vi.fn(),
@@ -19,7 +18,10 @@ const mocks = vi.hoisted(() => ({
   transaction: vi.fn(),
 }));
 
-vi.mock('@/auth', () => ({ auth: mocks.auth }));
+vi.mock('@/lib/demoWorkspace', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/demoWorkspace')>(),
+  getDemoUser: async () => ({ id: 'user-a' }),
+}));
 
 vi.mock('next/server', async (importOriginal) => {
   const actual = await importOriginal<typeof import('next/server')>();
@@ -145,7 +147,6 @@ function request(body: unknown) {
 describe('POST /api/assessments/[id]/run/security', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.auth.mockResolvedValue({ user: { id: 'user-a' } });
     vi.stubEnv('M3_SERVICE_TOKEN', 'test-m3-service-token');
     mocks.scheduled.length = 0;
     setupAssessment();
@@ -162,22 +163,13 @@ describe('POST /api/assessments/[id]/run/security', () => {
     expect(mocks.fetchMlService).not.toHaveBeenCalled();
   });
 
-  it('rejects unauthenticated and cross-user requests before scheduling or mutating a scan', async () => {
-    const scanRequest = request({ authorized: true, authorizedBy: 'Audit Owner', useMockTarget: true });
-
-    mocks.auth.mockResolvedValueOnce(null);
-    const unauthenticated = await POST(
-      scanRequest,
-      { params: Promise.resolve({ id: assessmentId }) },
-    );
-    expect(unauthenticated.status).toBe(401);
-
+  it('does not scan an assessment that does not exist', async () => {
     mocks.assessmentFindFirst.mockResolvedValueOnce(null);
-    const crossUser = await POST(
-      scanRequest,
+    const response = await POST(
+      request({ authorized: true, authorizedBy: 'Audit Owner', useMockTarget: true }),
       { params: Promise.resolve({ id: assessmentId }) },
     );
-    expect(crossUser.status).toBe(404);
+    expect(response.status).toBe(404);
     expect(mocks.fetchMlService).not.toHaveBeenCalled();
     expect(mocks.securityScanCreate).not.toHaveBeenCalled();
     expect(mocks.securityScanUpdate).not.toHaveBeenCalled();
@@ -273,7 +265,6 @@ describe('POST /api/assessments/[id]/run/security', () => {
 describe('GET /api/assessments/[id]/run/security', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.auth.mockResolvedValue({ user: { id: 'user-a' } });
     vi.stubEnv('M3_SERVICE_TOKEN', 'test-m3-service-token');
     mocks.scheduled.length = 0;
     setupAssessment();
@@ -291,23 +282,13 @@ describe('GET /api/assessments/[id]/run/security', () => {
     });
   });
 
-  it('rejects unauthenticated and cross-user result reads', async () => {
-    const getRequest = () =>
-      new NextRequest(`http://localhost/api/assessments/${assessmentId}/run/security`);
-
-    mocks.auth.mockResolvedValueOnce(null);
-    const unauthenticated = await GET(
-      getRequest(),
-      { params: Promise.resolve({ id: assessmentId }) },
-    );
-    expect(unauthenticated.status).toBe(401);
-
+  it('does not return scan results for an assessment that does not exist', async () => {
     mocks.assessmentFindFirst.mockResolvedValueOnce(null);
-    const crossUser = await GET(
-      getRequest(),
+    const response = await GET(
+      new NextRequest(`http://localhost/api/assessments/${assessmentId}/run/security`),
       { params: Promise.resolve({ id: assessmentId }) },
     );
-    expect(crossUser.status).toBe(404);
+    expect(response.status).toBe(404);
     expect(mocks.securityScanFindFirst).not.toHaveBeenCalled();
     expect(mocks.findingFindMany).not.toHaveBeenCalled();
   });

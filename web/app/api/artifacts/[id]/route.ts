@@ -2,24 +2,22 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '../../../../lib/prisma';
 import { LocalStorageProvider } from '../../../../lib/storage';
 import {
-  getAuthenticatedUser,
-  ownedArtifactAccess,
-  ownedArtifactWhere,
-  unauthorizedResponse,
-} from '@/lib/authz';
+  getDemoUser,
+  demoArtifactAccess,
+  demoArtifactWhere,
+} from '@/lib/demoWorkspace';
 
 const storage = new LocalStorageProvider();
 
 export async function GET(_: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const user = await getAuthenticatedUser();
-  if (!user) return unauthorizedResponse();
+  const user = await getDemoUser();
 
   try {
     const { id } = await params;
-    const accessError = await ownedArtifactAccess(user.id, id);
+    const accessError = await demoArtifactAccess(user.id, id);
     if (accessError) return accessError;
     const artifact = await prisma.artifact.findFirst({
-      where: ownedArtifactWhere(user.id, id),
+      where: demoArtifactWhere(user.id, id),
     });
 
     if (!artifact) {
@@ -40,15 +38,14 @@ export async function GET(_: NextRequest, { params }: { params: Promise<{ id: st
 }
 
 export async function DELETE(_: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const user = await getAuthenticatedUser();
-  if (!user) return unauthorizedResponse();
+  const user = await getDemoUser();
 
   try {
     const { id } = await params;
-    const accessError = await ownedArtifactAccess(user.id, id);
+    const accessError = await demoArtifactAccess(user.id, id);
     if (accessError) return accessError;
     const artifact = await prisma.artifact.findFirst({
-      where: ownedArtifactWhere(user.id, id),
+      where: demoArtifactWhere(user.id, id),
     });
 
     if (!artifact) {
@@ -57,7 +54,7 @@ export async function DELETE(_: NextRequest, { params }: { params: Promise<{ id:
 
     await storage.deleteFile(artifact.storageKey);
     const deleted = await prisma.artifact.deleteMany({
-      where: ownedArtifactWhere(user.id, id),
+      where: demoArtifactWhere(user.id, id),
     });
     if (deleted.count === 0) {
       return NextResponse.json({ error: { message: 'Artifact not found' } }, { status: 404 });

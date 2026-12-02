@@ -2,11 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET } from './route';
 
 const mocks = vi.hoisted(() => ({
-  auth: vi.fn(),
   assessmentFindMany: vi.fn(),
 }));
 
-vi.mock('@/auth', () => ({ auth: mocks.auth }));
+vi.mock('@/lib/demoWorkspace', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/demoWorkspace')>(),
+  getDemoUser: async () => ({ id: 'user-a' }),
+}));
 vi.mock('@/lib/prisma', () => ({
   prisma: { assessment: { findMany: mocks.assessmentFindMany } },
 }));
@@ -14,19 +16,9 @@ vi.mock('@/lib/prisma', () => ({
 describe('GET /api/reports', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.auth.mockResolvedValue({ user: { id: 'user-a' } });
   });
 
-  it('rejects unauthenticated report listing', async () => {
-    mocks.auth.mockResolvedValueOnce(null);
-
-    const response = await GET();
-
-    expect(response.status).toBe(401);
-    expect(mocks.assessmentFindMany).not.toHaveBeenCalled();
-  });
-
-  it('lists only completed reports whose systems belong to the session user', async () => {
+  it('lists completed reports in the shared demo workspace', async () => {
     mocks.assessmentFindMany.mockResolvedValue([
       {
         id: 'assessment-a',
@@ -46,7 +38,6 @@ describe('GET /api/reports', () => {
     expect(mocks.assessmentFindMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
-          aiSystem: { is: { createdByUserId: 'user-a' } },
           status: 'completed',
         },
       }),

@@ -3,13 +3,12 @@ import { dbStore } from '@/lib/store';
 import { prisma } from '@/lib/prisma';
 import { LocalStorageProvider } from '@/lib/storage';
 import {
-  getAuthenticatedUser,
-  isMemoryArtifactOwned,
-  isMemoryAssessmentOwned,
-  ownedArtifactWhere,
-  ownedAssessmentAccess,
-  unauthorizedResponse,
-} from '@/lib/authz';
+  getDemoUser,
+  isMemoryArtifactInDemoWorkspace,
+  isMemoryAssessmentInDemoWorkspace,
+  demoArtifactWhere,
+  demoAssessmentAccess,
+} from '@/lib/demoWorkspace';
 
 const storage = new LocalStorageProvider();
 
@@ -17,21 +16,20 @@ export async function DELETE(
   _request: NextRequest,
   { params }: { params: Promise<{ id: string; artifactId: string }> }
 ) {
-  const user = await getAuthenticatedUser();
-  if (!user) return unauthorizedResponse();
+  const user = await getDemoUser();
 
   try {
     const { id: assessmentId, artifactId } = await params;
-    const accessError = await ownedAssessmentAccess(user.id, assessmentId);
+    const accessError = await demoAssessmentAccess(user.id, assessmentId);
     if (accessError) return accessError;
 
     const databaseArtifact = await prisma.artifact.findFirst({
-      where: ownedArtifactWhere(user.id, artifactId, assessmentId),
+      where: demoArtifactWhere(user.id, artifactId, assessmentId),
     });
     if (databaseArtifact) {
       await storage.deleteFile(databaseArtifact.storageKey);
       const deleted = await prisma.artifact.deleteMany({
-        where: ownedArtifactWhere(user.id, artifactId, assessmentId),
+        where: demoArtifactWhere(user.id, artifactId, assessmentId),
       });
       if (deleted.count === 0) {
         return NextResponse.json({ error: 'Artifact not found' }, { status: 404 });
@@ -40,12 +38,12 @@ export async function DELETE(
     }
 
     const assessment = dbStore.assessments.get(assessmentId);
-    if (!assessment || !isMemoryAssessmentOwned(user.id, assessmentId)) {
+    if (!assessment || !isMemoryAssessmentInDemoWorkspace(user.id, assessmentId)) {
       return NextResponse.json({ error: 'Assessment not found' }, { status: 404 });
     }
 
     const artifact = dbStore.artifacts.get(artifactId);
-    if (!artifact || artifact.assessmentId !== assessmentId || !isMemoryArtifactOwned(user.id, artifactId, assessmentId)) {
+    if (!artifact || artifact.assessmentId !== assessmentId || !isMemoryArtifactInDemoWorkspace(user.id, artifactId, assessmentId)) {
       return NextResponse.json({ error: 'Artifact not found' }, { status: 404 });
     }
 

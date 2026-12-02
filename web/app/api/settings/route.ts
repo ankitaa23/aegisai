@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
-import { getAuthenticatedUser, unauthorizedResponse } from '@/lib/authz';
+import { getDemoUser } from '@/lib/demoWorkspace';
 import {
   defaultUserSettings,
   userSettingsMemory,
@@ -29,8 +29,7 @@ function settingsValues(settings: UserSettingsValues): UserSettingsValues {
 }
 
 export async function GET() {
-  const user = await getAuthenticatedUser();
-  if (!user) return unauthorizedResponse();
+  const user = await getDemoUser();
 
   try {
     const settings = await prisma.userSettings.upsert({
@@ -50,8 +49,7 @@ export async function GET() {
 }
 
 export async function PUT(request: NextRequest) {
-  const user = await getAuthenticatedUser();
-  if (!user) return unauthorizedResponse();
+  const user = await getDemoUser();
 
   let body: unknown;
   try {

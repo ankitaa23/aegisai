@@ -5,11 +5,13 @@ import { userSettingsMemory } from '@/lib/user-settings';
 import { GET, PUT } from './route';
 
 const mocks = vi.hoisted(() => ({
-  auth: vi.fn(),
   settingsUpsert: vi.fn(),
 }));
 
-vi.mock('@/auth', () => ({ auth: mocks.auth }));
+vi.mock('@/lib/demoWorkspace', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/demoWorkspace')>(),
+  getDemoUser: async () => ({ id: 'user-a' }),
+}));
 vi.mock('@/lib/prisma', () => ({
   prisma: { userSettings: { upsert: mocks.settingsUpsert } },
 }));
@@ -20,12 +22,6 @@ const userASettings = {
   maxRiskScore: 42,
   apiKey: 'must-not-be-returned',
 };
-const userBSettings = {
-  userId: 'user-b',
-  ...defaultUserSettings,
-  maxRiskScore: 78,
-};
-
 function put(body: unknown) {
   return new NextRequest('http://localhost/api/settings', {
     method: 'PUT',
@@ -37,21 +33,10 @@ function put(body: unknown) {
 describe('/api/settings', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.auth.mockResolvedValue({ user: { id: 'user-a' } });
+    userSettingsMemory.delete('user-a');
   });
 
-  it('rejects unauthenticated reads and updates', async () => {
-    mocks.auth.mockResolvedValue(null);
-
-    const getResponse = await GET();
-    const putResponse = await PUT(put(defaultUserSettings));
-
-    expect(getResponse.status).toBe(401);
-    expect(putResponse.status).toBe(401);
-    expect(mocks.settingsUpsert).not.toHaveBeenCalled();
-  });
-
-  it('initializes a new user with defaults scoped to the session identity', async () => {
+  it('initializes the shared demo user with defaults', async () => {
     mocks.settingsUpsert.mockResolvedValue({ userId: 'user-a', ...defaultUserSettings });
 
     const response = await GET();
@@ -66,41 +51,18 @@ describe('/api/settings', () => {
     expect(body.data).toEqual(defaultUserSettings);
   });
 
-  it('isolates settings between users using the authenticated session', async () => {
-    mocks.settingsUpsert
-      .mockResolvedValueOnce(userASettings)
-      .mockResolvedValueOnce(userBSettings);
-
-    const userAResponse = await GET();
-    mocks.auth.mockResolvedValueOnce({ user: { id: 'user-b' } });
-    const userBResponse = await GET();
-
-    expect((await userAResponse.json()).data.maxRiskScore).toBe(42);
-    expect((await userBResponse.json()).data.maxRiskScore).toBe(78);
-    expect(mocks.settingsUpsert.mock.calls.map(([args]) => args.where.userId)).toEqual([
-      'user-a',
-      'user-b',
-    ]);
-  });
-
-  it('keeps in-memory fallback settings isolated by session user', async () => {
-    const settingsA = { ...defaultUserSettings, maxRiskScore: 31 };
-    const settingsB = { ...defaultUserSettings, maxRiskScore: 72 };
-    userSettingsMemory.set('user-a', settingsA);
-    userSettingsMemory.set('user-b', settingsB);
+  it('uses shared demo settings when PostgreSQL is unavailable', async () => {
+    const sharedSettings = { ...defaultUserSettings, maxRiskScore: 31 };
+    userSettingsMemory.set('user-a', sharedSettings);
     mocks.settingsUpsert.mockRejectedValue(new Error('database unavailable'));
 
-    const responseA = await GET();
-    mocks.auth.mockResolvedValueOnce({ user: { id: 'user-b' } });
-    const responseB = await GET();
+    const response = await GET();
 
-    expect((await responseA.json()).data.maxRiskScore).toBe(31);
-    expect((await responseB.json()).data.maxRiskScore).toBe(72);
+    expect((await response.json()).data.maxRiskScore).toBe(31);
     userSettingsMemory.delete('user-a');
-    userSettingsMemory.delete('user-b');
   });
 
-  it('updates only the session user and never returns stored secrets', async () => {
+  it('updates shared demo settings and never returns stored secrets', async () => {
     const updated = { ...userASettings, ...defaultUserSettings, userId: 'user-a', maxRiskScore: 35 };
     mocks.settingsUpsert.mockResolvedValue(updated);
 

@@ -100,10 +100,10 @@ All API endpoints are validated with Zod schemas and conform to the shared findi
 
 | Method | Endpoint | Description | Status Code |
 |---|---|---|---|
-| `GET` | `/api/systems` | List systems, assessments, scores, and findings owned by the signed-in user (supports `search` & `riskTier`) | `200 OK` |
+| `GET` | `/api/systems` | List systems, assessments, scores, and findings in the shared demo workspace (supports `search` & `riskTier`) | `200 OK` |
 | `POST` | `/api/systems` | Register a system and create its scoped initial assessment; artifact uploads require multipart file bytes | `201 Created` |
-| `GET` | `/api/systems/:id` | Fetch the signed-in user's system details, assessments, artifacts, scores, and findings | `200 OK` / `404 Not Found` |
-| `POST` | `/api/systems/:id/assessments` | Create an assessment only for a system owned by the signed-in user | `201 Created` |
+| `GET` | `/api/systems/:id` | Fetch system details, assessments, artifacts, scores, and findings from the shared demo workspace | `200 OK` / `404 Not Found` |
+| `POST` | `/api/systems/:id/assessments` | Create an assessment for a system in the shared demo workspace | `201 Created` |
 | `POST` | `/api/assessments/:id/artifacts` | Upload and link actual dataset, model, or documentation bytes | `201 Created` |
 | `POST` | `/api/systems/suggest-risk` | Calculate suggested EU AI Act risk tier from domain & context | `200 OK` |
 
@@ -143,9 +143,10 @@ curl -X POST http://localhost:3000/api/systems \
     "owner": "Support Engineering"
   }'
 ```
-This request requires an authenticated Google Auth.js session. The server assigns the
-authenticated user's ID as the system owner; a client-supplied user ID is not
-accepted. Use `multipart/form-data` with a JSON `payload` and one
+The API is unauthenticated and stores records in a shared demo workspace. Do not
+expose it publicly or submit sensitive information. The server associates newly
+created systems with its demo user; a client-supplied user ID is not accepted.
+Use `multipart/form-data` with a JSON `payload` and one
 `artifactFiles` part per artifact when uploading files.
 
 ---
@@ -170,7 +171,7 @@ The backend helper (`web/lib/riskHelper.ts`) evaluates:
 - **Documentation:** `.pdf`, `.md`, or `.txt`, maximum 10MB.
 - **LLM configuration files:** `.json`, `.yaml`, `.yml`, or `.txt`, maximum 5MB.
 - Filename, extension, MIME type, size, multipart file bytes, and payload metadata are validated server-side in `web/lib/m1-validation.ts`.
-- System registration and artifact routes require authentication and verify system/assessment ownership before accessing or mutating stored files.
+- System registration and artifact routes are unauthenticated and address the shared demo workspace; do not use this mode for private data.
 
 ---
 
@@ -186,7 +187,7 @@ Vitest coverage includes:
 - Zod schema validations for Step 1 through Step 4.
 - Stepper, RiskTierBadge, and FileDropzone UI component rendering.
 - Wizard form state management and draft persistence, including file re-selection after refresh.
-- Authenticated system creation, owner scoping, actual multipart uploads, and metadata-only upload rejection.
+- Shared-workspace system creation, actual multipart uploads, and metadata-only upload rejection.
 
 ### Production Build Verification
 ```bash
@@ -212,8 +213,8 @@ Verifies FastAPI health endpoints and pydantic schema compatibility.
 ### 2. Hiring Screener v3 Audit Results
 ![Audit Results](../images/m1/audit_results.png)
 
-### 3. AegisAI Sign-in Screen
-![Sign-in Screen](../images/m1/sign_in.png)
+### 3. AegisAI Demo Entry Screen
+![Demo Entry Screen](../images/m1/sign_in.png)
 
 ### 4. AegisAI Landing Page
 ![Landing Page](../images/m1/landing.png)
@@ -224,4 +225,4 @@ Verifies FastAPI health endpoints and pydantic schema compatibility.
 
 1. **Storage Provider:** Local disk storage provider is utilized in the current local development setup. Production deployments should attach an S3/GCS bucket via `StorageProvider`.
 2. **Asynchronous Large File Uploads:** Uploads currently use multi-part HTTP forms. Chunked parallel resumable uploads (via TUS protocol) are slated for future releases when multi-gigabyte models are submitted.
-3. **Authentication Integrations:** Google OAuth is the current sign-in provider. Other identity providers are not enabled.
+3. **Demo mode:** Login and registration are presentation-only. API routes are unauthenticated and all visitors share one workspace; do not expose this deployment publicly or use it with sensitive data. See [demo-mode.md](../demo-mode.md).
