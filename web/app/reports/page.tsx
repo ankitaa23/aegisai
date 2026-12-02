@@ -186,6 +186,12 @@ export default function ReportsPage() {
             </div>
             <div className="flex items-center gap-2.5 shrink-0">
               <Link
+                href={`/assessments/${encodeURIComponent(report.id)}/report`}
+                className="px-3.5 py-2 text-xs font-semibold text-[#2A0913] bg-white border border-[#D5C7B8] rounded-xl"
+              >
+                View report
+              </Link>
+              <Link
                 href={`/systems/${encodeURIComponent(report.systemId)}`}
                 className="px-3.5 py-2 text-xs font-semibold text-[#2A0913] bg-white border border-[#D5C7B8] rounded-xl"
               >

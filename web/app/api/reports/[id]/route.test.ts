@@ -14,7 +14,7 @@ vi.mock('@/lib/prisma', () => ({
   prisma: { assessment: { findFirst: mocks.assessmentFindFirst } },
 }));
 
-import { GET } from './route';
+import { GET, POST } from './route';
 
 const reportId = 'assessment-owned-by-user-a';
 const memorySystemId = 'report-memory-system-a';
@@ -142,5 +142,81 @@ describe('GET /api/reports/[id]', () => {
     const response = await GET(request(), params());
 
     expect(response.status).toBe(409);
+  });
+
+  it('rejects invalid assessment IDs with 400', async () => {
+    const response = await GET(
+      new NextRequest('http://localhost/api/reports/bad!id?format=json'),
+      { params: Promise.resolve({ id: 'bad!id' }) },
+    );
+    expect(response.status).toBe(400);
+  });
+
+  it('generates a multi-page PDF with all sections and supports POST regeneration', async () => {
+    const manyFindings = Array.from({ length: 14 }, (_, idx) => ({
+      id: `f-${idx + 1}`,
+      assessmentId: reportId,
+      module: 'M2',
+      domain: 'fairness',
+      checkId: `FAIR-${String(idx + 1).padStart(3, '0')}`,
+      title: `Disparity finding ${idx + 1}`,
+      description: 'Detailed disparity description for multi-page PDF verification.',
+      severity: idx < 4 ? 'critical' : 'high',
+      recommendation: 'Reweigh training features and validate demographic parity.',
+      status: 'open',
+      evidence: { metric: 'disparate_impact', value: 0.55, details: {} },
+    }));
+
+    mocks.assessmentFindFirst.mockResolvedValue({
+      id: reportId,
+      status: 'completed',
+      runDataRisk: true,
+      runSecurity: true,
+      runGovernance: true,
+      createdAt: new Date('2026-12-01T00:00:00.000Z'),
+      updatedAt: new Date('2026-12-02T00:00:00.000Z'),
+      aiSystem: {
+        id: 'sys-hr-recruitment-01',
+        name: 'Hiring Screener v3',
+        domainContext: 'hiring',
+        modelType: 'tabular_classifier',
+        riskTier: 'high',
+        owner: 'People Ops',
+      },
+      findings: manyFindings,
+      scores: [
+        {
+          id: 'snap-1',
+          assessmentId: reportId,
+          overall: 72,
+          domains: { overall: 72, band: 'high', coverage: 1, coveragePercent: 100 },
+          createdAt: new Date('2026-12-02T00:00:00.000Z'),
+        },
+      ],
+      controlAssessments: [],
+      analysisJobs: [],
+      securityScans: [],
+      explainabilityResult: null,
+    });
+
+    const pdfRes = await GET(request('pdf'), params());
+    const bytes = Buffer.from(await pdfRes.arrayBuffer());
+    const ascii = bytes.toString('ascii');
+
+    expect(pdfRes.status).toBe(200);
+    expect(bytes.subarray(0, 5).toString()).toBe('%PDF-');
+    expect(ascii).toContain('%%EOF');
+    expect(ascii).toContain('Page 2 of');
+    expect(ascii).toContain('EXECUTIVE SUMMARY');
+    expect(ascii).toContain('LEGAL & COMPLIANCE DISCLAIMER');
+
+    const regenRes = await POST(
+      new NextRequest(`http://localhost/api/reports/${reportId}`, { method: 'POST' }),
+      params(),
+    );
+    const regenBody = await regenRes.json();
+    expect(regenRes.status).toBe(200);
+    expect(regenBody.data.scoreSummary.overall).toBe(72);
+    expect(regenBody.data.findingsBySeverity.critical).toHaveLength(4);
   });
 });
