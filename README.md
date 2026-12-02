@@ -69,5 +69,5 @@ uvicorn app.main:app --reload
 | M1 | Intake & Registration | Completed ([Docs](docs/modules/M1_intake.md)) |
 | M2 | Data & Model Risk | Completed ([Docs](docs/modules/M2_data_model_risk.md)) |
 | M3 | Security & Explainability | Completed ([Docs](docs/modules/M3_security_explainability.md)) |
-| M4 | Governance Mapping | Skeleton |
+| M4 | Governance Mapping | Backend In Progress ([Docs](docs/modules/M4_governance.md)) |
 | M5 | Scoring/Dashboard/Reporting | Partial (shared demo workspace reports and exports) |
