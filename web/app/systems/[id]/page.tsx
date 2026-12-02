@@ -15,6 +15,7 @@ import { AiSystem } from '@/lib/types/system';
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 import DataRiskPanel from '@/components/m2/DataRiskPanel';
 import SecurityExplainabilityPanel from '@/components/m3/SecurityExplainabilityPanel';
+import GovernancePanel from '@/components/m4/GovernancePanel';
 
 function SystemDetailContent({ id }: { id: string }) {
   const [system, setSystem] = useState<AiSystem | null>(null);
@@ -24,7 +25,7 @@ function SystemDetailContent({ id }: { id: string }) {
   const [expandedFinding, setExpandedFinding] = useState<string | null>(null);
   const [reloadTrigger, setReloadTrigger] = useState(0);
   const [activeModuleTab, setActiveModuleTab] = useState<
-    'overview' | 'data-risk' | 'security-explainability'
+    'overview' | 'data-risk' | 'security-explainability' | 'governance'
   >('overview');
 
   const fetchSystem = useCallback(() => {
@@ -196,12 +197,31 @@ function SystemDetailContent({ id }: { id: string }) {
         >
           Security &amp; Explainability
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeModuleTab === 'governance'}
+          onClick={() => setActiveModuleTab('governance')}
+          className={`border-b-2 px-4 py-3 text-sm font-semibold transition ${
+            activeModuleTab === 'governance'
+              ? 'border-[#5C1A2B] text-[#5C1A2B]'
+              : 'border-transparent text-stone-500 hover:text-stone-800'
+          }`}
+        >
+          Governance
+        </button>
       </div>
 
       {activeModuleTab === 'data-risk' ? (
         <DataRiskPanel assessmentId={activeAssessment?.id} />
       ) : activeModuleTab === 'security-explainability' ? (
         <SecurityExplainabilityPanel assessmentId={activeAssessment?.id} />
+      ) : activeModuleTab === 'governance' ? (
+        <GovernancePanel
+          assessmentId={activeAssessment?.id}
+          findings={activeAssessment?.findings ?? []}
+          onAssessmentUpdated={fetchSystem}
+        />
       ) : (
         <>
       <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">

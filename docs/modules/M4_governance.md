@@ -13,8 +13,11 @@ priority-weighted share of assessed controls that are partially or non-compliant
    documentation artifacts, produces documentation-gap findings, applies the
    declarative rules in `web/lib/mapping/rules.ts`, and upserts
    `ControlAssessment` rows.
-4. The control-assessment endpoints expose status, ownership, due dates,
-   priority overrides, and evidence notes.
+4. `web/components/m4/GovernancePanel.tsx` presents framework compliance,
+   filtered control assessments, evidence, coverage, documentation gaps, and
+   an optimistic remediation tracker.
+5. The control-assessment endpoints persist status, status comments, ownership,
+   due dates, priority overrides, and evidence notes.
 
 ## 3. Data model
 - `Control` is a catalog item unique by `(framework, controlId)` and stores its
@@ -57,6 +60,8 @@ Returns each assessment with its catalog control and evidence notes.
 ```
 
 Status and priority edits are marked as manual overrides and preserved on rerun.
+An optional `comment` is recorded as a timestamped evidence note alongside a
+status update.
 
 ### Add evidence
 `POST /api/assessments/{id}/control-assessments/{controlAssessmentId}/evidence`
@@ -64,6 +69,26 @@ Status and priority edits are marked as manual overrides and preserved on rerun.
 ```json
 { "note": "Reviewed the current model card." }
 ```
+
+### Edit evidence
+`PATCH /api/assessments/{id}/control-assessments/{controlAssessmentId}/evidence/{evidenceNoteId}`
+
+```json
+{ "note": "Reviewed the updated model card and approval record." }
+```
+
+### Update finding remediation status
+`PATCH /api/assessments/{id}/findings/{findingId}`
+
+```json
+{ "status": "in_progress" }
+```
+
+The Governance tab includes a framework switcher and assessed-control compliance
+rings, searchable/filterable controls table, keyboard-navigable control detail
+drawer, editable evidence notes, owner and due-date assignment, domain/framework
+coverage heatmap, documentation-gap panel, and a priority-grouped remediation
+tracker. Failed optimistic updates are rolled back and surfaced to the user.
 
 ## 5. How the checks/logic work
 - Mapping rules match check IDs/prefixes, finding domains, and tags; targets select
@@ -90,7 +115,8 @@ npm.cmd test
 ```
 
 ## 7. Screenshots
-Not applicable; this issue adds backend APIs only.
+No screenshots are committed; the Governance tab and its interactions are
+covered by `web/components/m4/GovernancePanel.test.tsx`.
 
 ## 8. Limitations & future work
 - Documentation keyword checks are heuristic and may need human review.
@@ -100,3 +126,5 @@ Not applicable; this issue adds backend APIs only.
   a use-case-specific subcategory should be confirmed. Several MITRE ATLAS entries
   also carry explicit verification reminders.
 - The optional LLM summary receives the missing-section labels, not document text.
+- Remediation status changes are stored on findings; scoring is not recalculated
+  by the UI update endpoint.
