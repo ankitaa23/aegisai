@@ -145,13 +145,14 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
 
     return NextResponse.json({ data: updated });
   } catch (error) {
+    console.error('Failed to update assessment.', error);
     return NextResponse.json(
       {
         error: {
-          message: error instanceof Error ? error.message : 'Failed to update assessment',
+          message: 'Failed to update assessment',
         },
       },
-      { status: 400 }
+      { status: 500 }
     );
   }
 }

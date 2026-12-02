@@ -152,15 +152,31 @@ describe('POST /api/assessments/[id]/run/security', () => {
     setupAssessment();
   });
 
-  it('requires explicit consent and an authorizing user', async () => {
+  it('requires explicit consent before running a security scan', async () => {
     const response = await POST(
-      request({ authorized: true, useMockTarget: true }),
+      request({ authorized: false, useMockTarget: true }),
       { params: Promise.resolve({ id: assessmentId }) },
     );
 
     expect(response.status).toBe(400);
     expect(mocks.securityScanCreate).not.toHaveBeenCalled();
     expect(mocks.fetchMlService).not.toHaveBeenCalled();
+  });
+
+  it('rejects external target scan when no registered LLM endpoint exists', async () => {
+    mocks.assessmentFindUnique.mockResolvedValueOnce({
+      id: assessmentId,
+      runSecurity: true,
+      artifacts: [],
+      aiSystem: { sensitiveAttributes: ['gender'], llmConfig: null },
+    });
+    const response = await POST(
+      request({ authorized: true, useMockTarget: false }),
+      { params: Promise.resolve({ id: assessmentId }) },
+    );
+
+    expect(response.status).toBe(400);
+    expect(mocks.securityScanCreate).not.toHaveBeenCalled();
   });
 
   it('does not scan an assessment that does not exist', async () => {
@@ -187,7 +203,7 @@ describe('POST /api/assessments/[id]/run/security', () => {
       expect.objectContaining({
         data: expect.objectContaining({
           assessmentId,
-          authorizedBy: 'Audit Owner',
+          authorizedBy: 'user-a',
           targetType: 'mock_vulnerable',
           status: 'queued',
           authorizedAt: expect.any(Date),
@@ -240,6 +256,23 @@ describe('POST /api/assessments/[id]/run/security', () => {
       data: Array<{ evidence: Record<string, unknown> }>;
     };
     expect(savedResult.data[0].evidence.response_excerpt).not.toContain('registered-secret-value');
+  });
+
+  it('ignores client-supplied authorizedBy and persists the server-derived identity', async () => {
+    mocks.fetchMlService.mockResolvedValue(scanResponse());
+    const response = await POST(
+      request({ authorized: true, authorizedBy: 'forged-admin', useMockTarget: true }),
+      { params: Promise.resolve({ id: assessmentId }) },
+    );
+
+    expect(response.status).toBe(202);
+    expect(mocks.securityScanCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          authorizedBy: 'user-a',
+        }),
+      }),
+    );
   });
 
   it('does not expose ML service errors in failed-job status', async () => {

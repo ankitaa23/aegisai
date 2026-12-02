@@ -22,8 +22,11 @@ unauthenticated and anyone who can reach the deployment can read or mutate share
 workspace data, including uploaded artifacts and assessment results. Do not expose
 it to the public internet, use it for production, or submit personal, confidential,
 or otherwise sensitive data. Use a private, trusted local network for presentations.
-The app's security scanning consent flow remains a recorded user assertion; it
-does not identify or authenticate the person making it.
+The app's security scanning consent flow requires explicit `authorized: true`
+confirmation, while `authorizedBy` is derived server-side from the shared
+`demo@aegisai.local` workspace identity (any client-supplied `authorizedBy` is
+ignored). Because the workspace is shared and unauthenticated, this consent record
+does not authenticate an individual person.
 
 The shared workspace is not tenant-isolated. Do not rely on the descriptive
 `owner` field for access control. Settings are shared as well.

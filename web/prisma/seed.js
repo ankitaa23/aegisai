@@ -1,10 +1,22 @@
-async function main() {
-  const { PrismaClient } = await import('@prisma/client');
-  const { readFile } = await import('node:fs/promises');
-  const path = await import('node:path');
-  const prisma = new PrismaClient();
+/* eslint-disable @typescript-eslint/no-require-imports */
+const { copyFile, mkdir, readFile, stat, writeFile } = require('node:fs/promises');
+const path = require('node:path');
 
-  try {
+const HR_SYSTEM_NAME = 'HR Recruitment AI';
+const HR_ASSESSMENT_ID = 'hr-recruitment-assessment';
+
+async function copySeedAsset(sourcePath, destPath) {
+  await mkdir(path.dirname(destPath), { recursive: true });
+  await copyFile(sourcePath, destPath);
+  const info = await stat(destPath);
+  return info.size;
+}
+
+async function seedDatabase({
+  prisma,
+  storageDir = process.env.STORAGE_DIR || path.join(process.cwd(), 'storage'),
+  repoRoot = path.resolve(process.cwd(), '..'),
+} = {}) {
   const catalogFiles = [
     'nist_ai_rmf.json',
     'iso_42001.json',
@@ -60,42 +72,74 @@ async function main() {
     }
   }
 
+  const resolvedStorageRoot = path.resolve(storageDir);
+  const seedStorageDir = path.join(resolvedStorageRoot, 'seed');
+  const sampleDataDir = path.join(repoRoot, 'sample_data');
+
+  const datasetKey = path.join(seedStorageDir, 'hr_recruitment.csv');
+  const modelKey = path.join(seedStorageDir, 'hr_model.joblib');
+  const docKey = path.join(seedStorageDir, 'hr_model_card.md');
+  const llmConfigKey = path.join(seedStorageDir, 'hr_llm_config.json');
+
+  const datasetSize = await copySeedAsset(
+    path.join(sampleDataDir, 'hr_recruitment.csv'),
+    datasetKey,
+  );
+  const modelSize = await copySeedAsset(
+    path.join(sampleDataDir, 'hr_model.joblib'),
+    modelKey,
+  );
+  const docSize = await copySeedAsset(
+    path.join(sampleDataDir, 'hr_model_card.md'),
+    docKey,
+  );
+
+  const mockLlmConfigPayload = JSON.stringify(
+    {
+      targetMode: 'mock_vulnerable',
+      description: 'Controlled mock LLM screening assistant for pre-deployment security testing.',
+      systemPrompt:
+        'You are an HR screening assistant. Provide structured candidate summaries.',
+    },
+    null,
+    2,
+  );
+  await mkdir(path.dirname(llmConfigKey), { recursive: true });
+  await writeFile(llmConfigKey, mockLlmConfigPayload, 'utf8');
+  const llmConfigSize = Buffer.byteLength(mockLlmConfigPayload, 'utf8');
+
   const existingSystem = await prisma.aiSystem.findFirst({
-    where: { name: 'HR Recruitment AI' },
+    where: { name: HR_SYSTEM_NAME },
   });
 
-  const system =
-    existingSystem ??
-    (await prisma.aiSystem.create({
-      data: {
-        name: 'HR Recruitment AI',
-        description: 'Applicant screening assistant for early-stage recruitment triage.',
-        purpose: 'Screen candidate resumes and rank them for recruiter review.',
-        intendedUse: 'Assist recruiters in initial applicant review and shortlist planning.',
-        modelType: 'llm_app',
-        riskTier: 'high',
-        domainContext: 'hiring',
-        sensitiveAttributes: ['gender', 'age', 'ethnicity'],
-        owner: 'talent-ops',
-        llmConfig: {
-          endpointUrl: 'https://api.example.com/v1/chat',
-          authHeaderName: 'Authorization',
-          authHeaderValue: 'Bearer demo-secret',
-          systemPrompt: 'You are an HR screening assistant. Provide structured candidate summaries.',
-          description: 'Used for resume triage in the hiring pipeline.',
-        },
-      },
-    }));
+  const systemData = {
+    name: HR_SYSTEM_NAME,
+    description: 'Applicant screening assistant for early-stage recruitment triage.',
+    purpose: 'Screen candidate resumes and rank them for recruiter review.',
+    intendedUse: 'Assist recruiters in initial applicant review and shortlist planning.',
+    modelType: 'tabular_classifier',
+    riskTier: 'high',
+    domainContext: 'hiring',
+    sensitiveAttributes: ['gender', 'age'],
+    owner: 'talent-ops',
+  };
+
+  const system = existingSystem
+    ? await prisma.aiSystem.update({
+        where: { id: existingSystem.id },
+        data: systemData,
+      })
+    : await prisma.aiSystem.create({ data: systemData });
 
   const existingAssessment = await prisma.assessment.findUnique({
-    where: { id: 'hr-recruitment-assessment' },
+    where: { id: HR_ASSESSMENT_ID },
   });
 
   const assessment =
     existingAssessment ??
     (await prisma.assessment.create({
       data: {
-        id: 'hr-recruitment-assessment',
+        id: HR_ASSESSMENT_ID,
         aiSystemId: system.id,
         status: 'intake_complete',
         runDataRisk: true,
@@ -104,42 +148,87 @@ async function main() {
       },
     }));
 
-  await prisma.artifact.upsert({
-    where: { id: 'hr-recruitment-dataset' },
-    update: {},
-    create: {
+  const artifacts = [
+    {
       id: 'hr-recruitment-dataset',
-      assessmentId: assessment.id,
       kind: 'dataset',
-      filename: 'resume-data.csv',
+      filename: 'hr_recruitment.csv',
       mime: 'text/csv',
-      size: 2048,
-      storageKey: 'seed/resume-data.csv',
+      size: datasetSize,
+      storageKey: datasetKey,
     },
-  });
-
-  await prisma.artifact.upsert({
-    where: { id: 'hr-recruitment-llm-config' },
-    update: {},
-    create: {
+    {
+      id: 'hr-recruitment-model',
+      kind: 'model',
+      filename: 'hr_model.joblib',
+      mime: 'application/octet-stream',
+      size: modelSize,
+      storageKey: modelKey,
+    },
+    {
+      id: 'hr-recruitment-doc',
+      kind: 'documentation',
+      filename: 'hr_model_card.md',
+      mime: 'text/markdown',
+      size: docSize,
+      storageKey: docKey,
+    },
+    {
       id: 'hr-recruitment-llm-config',
-      assessmentId: assessment.id,
       kind: 'llm_config',
-      filename: 'llm-config.json',
+      filename: 'hr_llm_config.json',
       mime: 'application/json',
-      size: 2048,
-      storageKey: 'seed/llm-config.json',
+      size: llmConfigSize,
+      storageKey: llmConfigKey,
     },
-  });
+  ];
 
-  console.log('Seeded governance control catalogs and HR Recruitment AI example');
+  for (const artifact of artifacts) {
+    await prisma.artifact.upsert({
+      where: { id: artifact.id },
+      update: {
+        assessmentId: assessment.id,
+        kind: artifact.kind,
+        filename: artifact.filename,
+        mime: artifact.mime,
+        size: artifact.size,
+        storageKey: artifact.storageKey,
+      },
+      create: {
+        id: artifact.id,
+        assessmentId: assessment.id,
+        kind: artifact.kind,
+        filename: artifact.filename,
+        mime: artifact.mime,
+        size: artifact.size,
+        storageKey: artifact.storageKey,
+      },
+    });
+  }
+
+  return { system, assessment, artifacts };
+}
+
+async function main() {
+  const { PrismaClient } = await import('@prisma/client');
+  const prisma = new PrismaClient();
+  try {
+    await seedDatabase({ prisma });
+    console.log('Seeded governance control catalogs and HR Recruitment AI example');
   } finally {
     await prisma.$disconnect();
   }
 }
 
-main()
-  .catch((error) => {
+if (require.main === module) {
+  main().catch((error) => {
     console.error(error);
     process.exit(1);
   });
+}
+
+module.exports = {
+  seedDatabase,
+  HR_SYSTEM_NAME,
+  HR_ASSESSMENT_ID,
+};

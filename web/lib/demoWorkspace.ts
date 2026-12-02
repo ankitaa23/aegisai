@@ -22,6 +22,10 @@ export async function getDemoUser() {
   }
 }
 
+export function getDemoAuditActor(user: { id: string }): string {
+  return user.id === DEMO_USER_ID ? DEMO_USER_EMAIL : user.id;
+}
+
 export function notFoundResponse(resource: string) {
   return NextResponse.json(
     { error: { message: `${resource} not found` } },
